@@ -1,90 +1,146 @@
 from multiprocessing import Pool, TimeoutError
-import pyarrow.parquet as pa
+import pyarrow.parquet as pq
+import pyarrow as pa
+import pandas as pd
+import json
 import os
 
 
 # Sudden Decrease, Gradual Decrease and Gradual Increase
-def AnalyzeHistoricalTrades(SD, GD, GI):
+def AnalyzeHistoricalTrades(SD, GD, GI, PARQUET_DATA, FILE_NAMES, RESULTS_FOLDER):
     print(
         f"Analyzing trades with Sudden Decrease: {SD:.2f}%, Gradual Decrease: {GD:.2f}%, Gradual Increase: {GI:.2f}%"
     )
 
-    Files = os.listdir("HistoricalTrades")
     Profit = 0
 
-    Result = ""
-    for file in Files:
-        if file.endswith(".parquet"):
-            # Read the parquet file
-            table = pa.read_table(f"HistoricalTrades/{file}")
+    Result = {"Coin": [], "Final_Money": [], "Changes": []}
+    for i, database in enumerate(PARQUET_DATA):
+        # Phase index
+        Phase = 0
 
-            # Phase index
-            Phase = 0
+        reference_price = database[0]
+        lowest_price = database[0]
+        highest_rebound_price = database[0]
 
-            # Money and shares bought
-            Shares_Bought = 0
-            Money = 500
+        Money = 500.0
+        Shares_Bought = 0.0
+        Last_Money = Money
 
-            # Analytics
-            Last_Money = Money
-            Changes = []
+        Changes = []
+        for price in database[1:]:
+            # Waiting for the sudden decrease to occur
+            if Phase == 0:
+                # keep track of the highest reference price to calculate the percentage change
+                if price > reference_price:
+                    reference_price = price
 
-            last_price = table.to_pandas().price[0]
-            for price in table.to_pandas().price[1:]:
-                change = (price - last_price) * 100 / last_price
+                change = (price - reference_price) * 100 / reference_price
+                # Sudden drop detected, move to phase 1
+                if change <= -SD:
+                    lowest_price = price
+                    Phase = 1
 
-                if Phase == 0:
-                    if change <= -SD:
-                        Phase = 1
+            # Waiting for the gradual increase to occur
+            elif Phase == 1:
+                # keep track of the lowest reference price to calculate the percentage change
+                if price < lowest_price:
+                    lowest_price = price
 
-                if Phase == 1:
-                    if change >= GI:
-                        Shares_Bought = Money / price
-                        Phase = 2
+                change = (price - lowest_price) * 100 / lowest_price
+                # Gradual increase detected, buy shares and move to phase 2
+                if change >= GI:
+                    # BUY
+                    Shares_Bought = Money / price
 
-                if Phase == 2:
-                    if change <= -GD:
-                        Money = Shares_Bought * price
+                    highest_rebound_price = price
+                    Phase = 2
 
-                        Phase = 0
+            # Waiting for the gradual decrease to occur
+            elif Phase == 2:
+                if price > highest_rebound_price:
+                    highest_rebound_price = price
 
-                Money_Change = (Money - Last_Money) * 100 / Last_Money
-                if Money_Change:
-                    Changes.append(f"{Money_Change:.2f}%")
+                change = (price - highest_rebound_price) * 100 / highest_rebound_price
+                # Gradual decrease detected, sell shares and move to phase 0
+                if change <= -GD:
+                    Money = Shares_Bought * price
 
-            Profit += (Money - 500) * 100 / 500
-            Result += f"Final Money after analyzing {file}: {Money:.2f} (Initial: 500.00) Changes: {"->".join(Changes)}\n"
+                    Money_Change = (Money - Last_Money) * 100 / Last_Money
+                    Changes.append(f"{Money_Change:.4f}%")
+                    Last_Money = Money
 
-    Profit /= len(Files)
+                    reference_price = price
+                    lowest_price = price
+                    highest_rebound_price = price
+
+                    Phase = 0
+
+        Profit += (Money - 500) * 100 / 500
+
+        Result["Coin"].append(FILE_NAMES[i].split("_")[0])
+        Result["Final_Money"].append(Money)
+        Result["Changes"].append(" -> ".join(Changes))
+
+    sorted_indices = sorted(
+        range(len(Result["Final_Money"])),
+        key=lambda i: Result["Final_Money"][i],
+        reverse=True,
+    )
+
+    Result = {key: [Result[key][i] for i in sorted_indices] for key in Result}
+
+    Profit /= len(PARQUET_DATA)
     if Profit:
-        with open(
-            f"ComputationalAnalysis/Results_P{Profit:.2f}_SD{SD:.2f}_GD{GD:.2f}_GI{GI:.2f}.txt",
-            "w",
-        ) as f:
-            f.write(Result)
+        df = pd.DataFrame(Result)
+        Database_Results = pa.Table.from_pandas(df)
+        pq.write_table(
+            Database_Results,
+            f"{RESULTS_FOLDER}/P{Profit:.2f}_SD{SD:.2f}_GD{GD:.2f}_GI{GI:.2f}.parquet",
+        )
 
     print(
         f"Finished analyzing trades with Sudden Decrease: {SD:.2f}%, Gradual Decrease: {GD:.2f}%, Gradual Increase: {GI:.2f}% -> Profit: {Profit:.2f}%"
     )
 
 
-if __name__ == "__main__":
-    MAXIMUM_SD = 2.0
-    MAXIMUM_GD = 1.0
-    MAXIMUM_GI = 1.0
+# DEFAULT VALUES
 
-    PROCESSES = 30
+# MINIMUM_SD = 0.5
+# MINIMUM_GD = 0.5
+# MINIMUM_GI = 0.0
+
+# MAXIMUM_SD = 10.0
+# MAXIMUM_GD = 5.0
+# MAXIMUM_GI = 5.0
+
+# STEP = 0.5
+
+if __name__ == "__main__":
+    MINIMUM_SD = 1.5
+    MINIMUM_GD = 0.5
+    MINIMUM_GI = 0.0
+
+    MAXIMUM_SD = 3.5
+    MAXIMUM_GD = 2.5
+    MAXIMUM_GI = 1.0
 
     STEP = 0.1
 
+    PROCESSES = 25
+
+    RESULTS_FOLDER = f"ComputationalAnalysis_SD{MINIMUM_SD}-{MAXIMUM_SD}_GD{MINIMUM_GD}-{MAXIMUM_GD}_GI{MINIMUM_GI}-{MAXIMUM_GI}_Step{STEP}"
+    if not os.path.exists(RESULTS_FOLDER):
+        os.makedirs(RESULTS_FOLDER)
+
     possible_combinations = []
 
-    sudden_decrease = 0.0
-    while sudden_decrease <= MAXIMUM_SD + STEP:
-        gradual_decrease = 0.0
-        while gradual_decrease <= MAXIMUM_GD + STEP:
-            gradual_increase = 0.0
-            while gradual_increase <= MAXIMUM_GI + STEP:
+    sudden_decrease = MINIMUM_SD
+    while sudden_decrease <= MAXIMUM_SD:
+        gradual_decrease = MINIMUM_GD
+        while gradual_decrease <= MAXIMUM_GD:
+            gradual_increase = MINIMUM_GI
+            while gradual_increase <= MAXIMUM_GI:
                 possible_combinations.append(
                     (sudden_decrease, gradual_decrease, gradual_increase)
                 )
@@ -94,19 +150,37 @@ if __name__ == "__main__":
 
     Total = len(possible_combinations)
 
+    databases = []
+    file_names = []
+    for file in os.listdir("HistoricalTrades"):
+        if file.endswith(".parquet"):
+            table = pq.read_table(f"HistoricalTrades/{file}")
+            database = table.to_pandas().price.astype(float).to_numpy()
+
+            file_names.append(file)
+            databases.append(database)
+
     with Pool(processes=PROCESSES) as pool:
         while possible_combinations:
             try:
                 multiple_processes = []
                 for i in range(PROCESSES):
                     if possible_combinations:
+                        combination = possible_combinations.pop()
+
+                        args = (
+                            combination[0],
+                            combination[1],
+                            combination[2],
+                            databases,
+                            file_names,
+                            RESULTS_FOLDER,
+                        )
                         multiple_processes.append(
-                            pool.apply_async(
-                                AnalyzeHistoricalTrades, possible_combinations.pop()
-                            )
+                            pool.apply_async(AnalyzeHistoricalTrades, args)
                         )
 
-                [res.get(timeout=300) for res in multiple_processes]
+                [res.get(timeout=60) for res in multiple_processes]
                 print(
                     f"Finished analyzing {Total - len(possible_combinations)}/{Total} combinations"
                 )
