@@ -33,7 +33,7 @@ def ResultBias(DirectoryPath):
             Combinations = Combinations[:i]
             break
 
-    for combination in Combinations[: len(Combinations) // 10]:
+    for combination in Combinations[: len(Combinations) // 100]:
         if combination[1] < minimum_SD:
             minimum_SD = combination[1]
         if combination[2] < minimum_GD:
@@ -53,4 +53,4 @@ def ResultBias(DirectoryPath):
 
 
 if __name__ == "__main__":
-    ResultBias("ComputationalAnalysis_SD0.5-10.0_GD0.5-5.0_GI0.0-5.0_Step0.5")
+    ResultBias("ComputationalAnalysis_SD1.5-4.0_GD0.5-2.5_GI0.0-1.5_Step0.1")
