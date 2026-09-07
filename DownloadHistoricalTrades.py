@@ -1,21 +1,21 @@
+from datetime import datetime, timedelta, timezone
+import matplotlib.dates as mdates
+import matplotlib.pyplot as plt
+from pathlib import Path
+from tqdm import tqdm
+import pandas as pd
+import numpy as np
+import requests
+import zipfile
 import os
 import io
-import zipfile
-import requests
-import pandas as pd
-import matplotlib.pyplot as plt
-import matplotlib.dates as mdates
-from datetime import datetime, timedelta, timezone
-from tqdm import tqdm
 
 SYMBOLS = [
-    # Stable
     "BTCUSDT",
     "ETHUSDT",
     "BNBUSDT",
     "XRPUSDT",
     "LTCUSDT",
-    # Moderate
     "SOLUSDT",
     "AVAXUSDT",
     "LINKUSDT",
@@ -26,7 +26,6 @@ SYMBOLS = [
     "AAVEUSDT",
     "SUIUSDT",
     "APTUSDT",
-    # Volatile
     "DOGEUSDT",
     "SHIBUSDT",
     "PEPEUSDT",
@@ -42,12 +41,6 @@ SYMBOLS = [
     "RUNEUSDT",
     "INJUSDT",
 ]
-
-
-DAYS = 1
-
-OUTPUT_DIR = "HistoricalTrades"
-os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
 def download_file(url):
@@ -92,7 +85,7 @@ def read_aggtrade_zip(zip_data):
     return df
 
 
-def plot_raw_trades(df, symbol):
+def plot_raw_trades(df, symbol, OUTPUT_DIR):
 
     print(f"Plotting {symbol}...")
 
@@ -120,7 +113,7 @@ def plot_raw_trades(df, symbol):
     print(f"Plot saved → {output_file}")
 
 
-def download_symbol(symbol, start_date, end_date):
+def download_symbol(symbol, start_date, end_date, OUTPUT_DIR):
 
     print(f"\nDownloading {symbol}...")
 
@@ -165,6 +158,32 @@ def download_symbol(symbol, start_date, end_date):
     else:
         df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
 
+    df["price"] = df["price"].astype(np.float64)
+    df["quantity"] = df["quantity"].astype(np.float64)
+
+    # --------------------------------------------------
+    # Convert aggregate trades into VWAP per second
+    # --------------------------------------------------
+
+    df["price_volume"] = df["price"] * df["quantity"]
+
+    df = (
+        df.set_index("timestamp")
+        .resample("1s")
+        .agg(
+            price_volume=("price_volume", "sum"),
+            quantity=("quantity", "sum"),
+        )
+        .dropna()
+    )
+    df = df[df["quantity"] > 0]
+
+    # VWAP
+    df["price"] = df["price_volume"] / df["quantity"]
+
+    # Keep only the final price
+    df = df[["price", "quantity"]].reset_index()
+
     # --------------------------------------------------
     # Remove anything outside requested range
     # --------------------------------------------------
@@ -191,17 +210,30 @@ def download_symbol(symbol, start_date, end_date):
     print(f"Saved → {output_file}")
 
     # Plot all raw trades
-    plot_raw_trades(df, symbol)
+    # Plotting is disabled for now to save space
+    # plot_raw_trades(df, symbol, OUTPUT_DIR)
 
 
-def main():
-    end_date = datetime.now(timezone.utc).date()
-    start_date = end_date - timedelta(days=DAYS)
-    print(f"Downloading data from " f"{start_date} → {end_date}")
+def download_days(last_days, window):
 
-    for symbol in SYMBOLS:
-        download_symbol(symbol, start_date, end_date)
+    for i in range(last_days + 1):
+        offset = timedelta(days=i)
+        end_date = datetime.now(timezone.utc).date() - offset
+        start_date = end_date - timedelta(days=window)
+
+        OUTPUT_DIR = f"HistoricalTrades/{start_date}"
+
+        if not Path(OUTPUT_DIR).exists():
+            os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+        print(f"Downloading data from " f"{start_date} → {end_date}")
+        for symbol in SYMBOLS:
+            output_file = Path(OUTPUT_DIR) / f"{symbol}_aggTrades.parquet"
+            if output_file.exists():
+                print(f"{symbol}: already downloaded")
+                continue
+            download_symbol(symbol, start_date, end_date, OUTPUT_DIR)
 
 
 if __name__ == "__main__":
-    main()
+    download_days(90, 1)
