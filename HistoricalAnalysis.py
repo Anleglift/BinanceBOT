@@ -1,6 +1,5 @@
 from multiprocessing import Pool, shared_memory
 from datetime import datetime, timedelta
-from ResultsAnalysis import ResultBias
 from time import perf_counter
 import pyarrow.parquet as pq
 from pathlib import Path
@@ -92,6 +91,7 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
 
     initialized = np.zeros(size, dtype=np.bool_)
 
+    crashing = np.zeros(size, dtype=np.bool_)
     crashing_counter = 0
 
     for i in range(len(prices)):
@@ -114,7 +114,9 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
             change = (price - reference[coin]) / reference[coin] * 100
 
             if change <= -SD:
-                crashing_counter += 1
+                if not crashing[coin]:
+                    crashing[coin] = True
+                    crashing_counter += 1
 
                 lowest[coin] = price
                 phase[coin] = 1
@@ -126,8 +128,15 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
 
             change = (price - lowest[coin]) / lowest[coin] * 100
             if change >= GI:
-                if crashing_counter >= MIN_MC and crashing_counter <= MAX_MC:
+                market_crash_count = crashing_counter
+                should_buy = MIN_MC <= market_crash_count <= MAX_MC
+
+                crashing[coin] = False
+                crashing_counter -= 1
+
+                if should_buy:
                     shares[coin] = (money[coin] * (1 - TRADING_FEE)) / price
+
                     highest[coin] = price
                     phase[coin] = 2
                 else:
@@ -136,8 +145,6 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
                     highest[coin] = price
 
                     phase[coin] = 0
-
-                crashing_counter -= 1
 
         else:  # phase == 2
 
@@ -287,13 +294,13 @@ def WorkerWrapper(args):
     return AnalyzeHistoricalTrades(*args)
 
 
-def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE):
+def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE, BATCH):
     start = perf_counter()
 
     if not Path(f"AnalysisResults/{FOLDER}").exists():
         os.mkdir(f"AnalysisResults/{FOLDER}")
 
-    if Path(f"AnalysisResults/{FOLDER}/{PHASE}.parquet").exists():
+    if Path(f"AnalysisResults/{FOLDER}/{PHASE}{BATCH}.parquet").exists():
         return
 
     MINIMUM_SD, MINIMUM_GD, MINIMUM_GI, MAXIMUM_SD, MAXIMUM_GD, MAXIMUM_GI = PARAMETERS
@@ -333,7 +340,7 @@ def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE):
         print(f"Spawned {PROCESSES} processes")
 
         Total = len(possible_combinations)
-        UPDATE_INTERVAL = Total // 1000
+        UPDATE_INTERVAL = max(1, Total // 100)
         POOL_START = perf_counter()
 
         Results = []
@@ -391,7 +398,7 @@ def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE):
             Database_Results = pa.Table.from_pandas(df)
             pq.write_table(
                 Database_Results,
-                f"AnalysisResults/{FOLDER}/{PHASE}.parquet",
+                f"AnalysisResults/{FOLDER}/{PHASE}{BATCH}.parquet",
             )
 
             end = perf_counter()

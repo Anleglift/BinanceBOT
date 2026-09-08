@@ -236,4 +236,4 @@ def download_days(last_days, window):
 
 
 if __name__ == "__main__":
-    download_days(90, 1)
+    download_days(200, 1)
