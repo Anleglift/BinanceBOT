@@ -81,7 +81,7 @@ def ScoreStrategies(grouped):
     - Max_Profit
     - Std_Profit ( The standard deviation of the Profit )
     - Count ( How many strategies have been grouped into that particular row )
-    - Profit_P25
+    - Profit_P25 ( Top 25% of those strategies )
     """
     grouped = grouped.copy()
 
@@ -127,6 +127,13 @@ def ScoreStrategies(grouped):
     # Guarantees the values stay between 0 and 1.
     grouped["Stability"] = grouped["Stability"].clip(0, 1)
 
+    # Prevents the situation where there is only one grouped point and the stability would skyrocket.
+    SAMPLE_CONFIDENCE_TARGET = 5.0
+    grouped["Sample_Confidence"] = 1.0 - np.exp(
+        -grouped["Count"] / SAMPLE_CONFIDENCE_TARGET
+    )
+    grouped["Adjusted_Stability"] = grouped["Stability"] * grouped["Sample_Confidence"]
+
     ############
     # EVIDENCE #
     ############
@@ -138,6 +145,32 @@ def ScoreStrategies(grouped):
     else:
         grouped["Evidence"] = 0.0
 
+    ##################
+    # TRADE EVIDENCE #
+    ##################
+
+    TRADE_EVIDENCE_TARGET = 20.0
+
+    grouped["Trade_Evidence"] = 1.0 - np.exp(
+        -grouped["Mean_Trade_Count"] / TRADE_EVIDENCE_TARGET
+    )
+    grouped["Trade_Evidence"] = grouped["Trade_Evidence"].clip(0, 1)
+
+    ############
+    # OPENNESS #
+    ############
+
+    OPEN_FREE_THRESHOLD = 0.50
+    OPEN_MAX_PENALTY = 0.15
+
+    excess_openness = np.clip(
+        (grouped["Mean_Open_Position_Rate"] / 100 - OPEN_FREE_THRESHOLD)
+        / (1.0 - OPEN_FREE_THRESHOLD),
+        0.0,
+        1.0,
+    )
+    grouped["Open_Confidence"] = 1.0 - OPEN_MAX_PENALTY * excess_openness
+
     ###############
     # FINAL SCORE #
     ###############
@@ -147,8 +180,10 @@ def ScoreStrategies(grouped):
     # Evidence can diminish the Quality only by a maximum of 50%
     grouped["Strategy_Score"] = (
         grouped["Profit_Quality"]
-        * (0.60 + 0.40 * grouped["Stability"])
+        * grouped["Open_Confidence"]
+        * (0.60 + 0.40 * grouped["Adjusted_Stability"])
         * (0.50 + 0.50 * grouped["Evidence"])
+        * (0.90 + 0.10 * grouped["Trade_Evidence"])
     )
 
     return grouped
@@ -178,49 +213,40 @@ def ClassifyStrength(
     data,
     score_column="Strategy_Score",
 ):
+    """This function classifies each cell to one of the following types:
+    - CORE
+    - Strong
+    - Support
+    - Weak
+    """
 
     data = data.copy()
     scores = data[score_column]
 
-    # --------------------------------------------------------
-    # THRESHOLDS
-    # --------------------------------------------------------
-
+    # The thresholds for the types:
+    # - Top 2% for CORE
+    # - Top 5% for Strong
+    # - Top 10% for Support
     core_threshold = scores.quantile(0.98)
-
     strong_threshold = scores.quantile(0.95)
-
     support_threshold = scores.quantile(0.90)
 
-    # --------------------------------------------------------
-    # CLASSIFICATION
-    # --------------------------------------------------------
-
+    # Attributing based on their scores
     data["Strength"] = "WEAK"
-
     data.loc[scores >= support_threshold, "Strength"] = "SUPPORT"
-
     data.loc[scores >= strong_threshold, "Strength"] = "STRONG"
-
     data.loc[scores >= core_threshold, "Strength"] = "CORE"
 
     print()
     print("=" * 60)
     print("5D DENSITY CLASSIFICATION")
     print("=" * 60)
-
     print(f"Core threshold    : " f"{core_threshold:.6f}")
-
     print(f"Strong threshold  : " f"{strong_threshold:.6f}")
-
     print(f"Support threshold : " f"{support_threshold:.6f}")
-
     print(f"Core points       : " f"{(data['Strength'] == 'CORE').sum():,}")
-
     print(f"Strong points     : " f"{(data['Strength'] == 'STRONG').sum():,}")
-
     print(f"Support points    : " f"{(data['Strength'] == 'SUPPORT').sum():,}")
-
     print("=" * 60)
     print()
 
@@ -237,30 +263,23 @@ def ManhattanDistance(cell_a, cell_b):
     return sum(abs(a - b) for a, b in zip(cell_a, cell_b))
 
 
-# ============================================================
-# CALCULATE LOCAL DENSITY
-# ============================================================
-
-
 def CalculateLocalDensity(
     data,
     Phase,
 ):
-    """This function calculates the"""
-    config = GetPhaseConfig(Phase)
+    """This function calculates the local density of the given CORE points."""
 
+    # Get the radius for the given Phase.
+    config = GetPhaseConfig(Phase)
     radius = config["DENSITY_RADIUS"]
 
     data = data.copy()
 
-    # --------------------------------------------------------
-    # ONLY CORE POINTS CREATE THE DENSITY LANDSCAPE
-    # --------------------------------------------------------
-
+    # We throw away everything except the CORE strategies.
     core = data[data["Strength"] == "CORE"].copy()
-
     core_cells = set(core["_CELL"])
 
+    # We assign each CORE cell, it's calculated Strategy Score
     core_scores = dict(
         zip(
             core["_CELL"],
@@ -268,26 +287,12 @@ def CalculateLocalDensity(
         )
     )
 
-    densities = {}
-
-    # --------------------------------------------------------
-    # FOR EVERY CORE POINT
-    # --------------------------------------------------------
-
     print("Calculating local density " f"for {len(core_cells):,} CORE points...")
 
+    # We go through each CORE cell and calculate the Chebyshev distance between them and the other CORE cells.
+    densities = {}
     for cell in core_cells:
-
         density = 0.0
-
-        # ----------------------------------------------------
-        # We check every CORE cell.
-        #
-        # This could eventually be optimized further using
-        # spatial indexing if needed, but 3,000-10,000 CORE
-        # points is usually manageable.
-        # ----------------------------------------------------
-
         for other_cell in core_cells:
 
             distance = GridDistance(
@@ -295,38 +300,26 @@ def CalculateLocalDensity(
                 other_cell,
             )
 
+            # If the distance is within the radius, then the other's CORE cell score will contribute more to the density.
             if distance <= radius:
-
-                # ------------------------------------------------
-                # Nearby high-scoring strategies contribute more.
-                # ------------------------------------------------
-
                 score = core_scores[other_cell]
-
-                # Closer points contribute slightly more.
                 weight = 1.0 / (1.0 + distance)
-
                 density += score * weight
-
         densities[cell] = density
 
+    # We map the densities detected for each CORE cell
+    # If a cell has a bigger density it means it is more tightly packed with other core cells nearby.
     data["Local_Density"] = data["_CELL"].map(densities).fillna(0.0)
 
     return data
-
-
-# ============================================================
-# FIND LOCAL DENSITY PEAKS
-# ============================================================
 
 
 def FindDensityPeaks(
     data,
     min_peak_distance=3,
 ):
-
+    """This function finds the areas where most CORE cells are most tightly packed together."""
     core = data[data["Strength"] == "CORE"].copy()
-
     core = core.sort_values(
         [
             "Local_Density",
@@ -336,49 +329,26 @@ def FindDensityPeaks(
     )
 
     peaks = []
-
-    # --------------------------------------------------------
-    # NON-MAXIMUM SUPPRESSION
-    # --------------------------------------------------------
-    #
-    # If two density peaks are very close together,
-    # we keep only the strongest one.
-    #
-    # This prevents creating 50 regions inside the same
-    # dense area.
-    # --------------------------------------------------------
-
     for _, row in core.iterrows():
-
         cell = row["_CELL"]
-
         too_close = False
 
+        # We calculate the Manhattan Distance for each cell and the selected peak, if they are too close it does not become a peak.
         for peak in peaks:
-
             distance = ManhattanDistance(
                 cell,
                 peak,
             )
-
             if distance < min_peak_distance:
-
                 too_close = True
-
                 break
 
+        # If the CORE cell is not too close to a peak it becomes a peak
         if not too_close:
-
             peaks.append(cell)
 
     print(f"Density peaks found: " f"{len(peaks):,}")
-
     return peaks
-
-
-# ============================================================
-# ASSIGN CORE POINTS TO DENSITY PEAKS
-# ============================================================
 
 
 def AssignCoreToPeaks(
@@ -386,27 +356,20 @@ def AssignCoreToPeaks(
     peaks,
     Phase,
 ):
+    """Assign each CORE cell to it's nearest peak, using Manhattan distance"""
 
+    # Get the maximum distance between a cell and a peak and all the CORE cells.
     config = GetPhaseConfig(Phase)
-
     max_distance = config["MAX_REGION_DISTANCE"]
-
     data = data.copy()
-
     core = data[data["Strength"] == "CORE"]
 
     assignments = {}
-
-    # --------------------------------------------------------
-    # ASSIGN EACH CORE POINT TO THE NEAREST PEAK
-    # --------------------------------------------------------
-
     for _, row in core.iterrows():
 
+        # For each CORE cell we find the best_distance to any of the given peaks.
         cell = row["_CELL"]
-
         best_peak = None
-
         best_distance = np.inf
 
         for peak_id, peak in enumerate(peaks):
@@ -417,21 +380,14 @@ def AssignCoreToPeaks(
             )
 
             if distance < best_distance:
-
                 best_distance = distance
-
                 best_peak = peak_id
 
+        # If the best_distance found is smaller than the maximum allowed distance, we assign that CORE cell to that peak.
         if best_distance <= max_distance:
-
             assignments[cell] = best_peak
 
     return assignments
-
-
-# ============================================================
-# ATTACH STRONG AND SUPPORT POINTS
-# ============================================================
 
 
 def AttachStrongSupport(
@@ -440,17 +396,14 @@ def AttachStrongSupport(
     peaks,
     Phase,
 ):
+    """Attach Strong and Support cells to their nearest peaks."""
 
+    # Get the config for that Phase
     config = GetPhaseConfig(Phase)
-
     max_distance = config["MAX_REGION_DISTANCE"]
-
     data = data.copy()
 
-    # --------------------------------------------------------
-    # CORE / STRONG / SUPPORT ONLY
-    # --------------------------------------------------------
-
+    # We discard all Weak points
     candidates = data[
         data["Strength"].isin(
             [
@@ -461,38 +414,29 @@ def AttachStrongSupport(
         )
     ].copy()
 
-    # --------------------------------------------------------
-    # SORT BY STRENGTH
-    # --------------------------------------------------------
-
+    # We sort depending on strength, CORE gets priority, then Strong and finally Support.
     strength_order = {
         "CORE": 3,
         "STRONG": 2,
         "SUPPORT": 1,
     }
-
     candidates["_ORDER"] = candidates["Strength"].map(strength_order)
-
     candidates = candidates.sort_values(
         "_ORDER",
         ascending=False,
     )
 
-    # --------------------------------------------------------
-    # ASSIGN NON-CORE POINTS TO NEAREST PEAK
-    # --------------------------------------------------------
-
+    # Assign all leftover points
     for _, row in candidates.iterrows():
 
+        # If cell already has been assigned, skip.
         cell = row["_CELL"]
-
         if cell in assignments:
             continue
 
+        # The same ideea behind the AssignCoreToPeaks function
         best_peak = None
-
         best_distance = np.inf
-
         for peak_id, peak in enumerate(peaks):
 
             distance = ManhattanDistance(
@@ -501,60 +445,43 @@ def AttachStrongSupport(
             )
 
             if distance < best_distance:
-
                 best_distance = distance
-
                 best_peak = peak_id
-
-        # ----------------------------------------------------
-        # SUPPORT POINTS GET A SLIGHTLY LARGER RANGE.
-        # ----------------------------------------------------
-
         allowed_distance = max_distance
 
+        # Support points get a slightly larger distance.
         if row["Strength"] == "SUPPORT":
-
             allowed_distance += 1
 
         if best_distance <= allowed_distance:
-
             assignments[cell] = best_peak
 
     return assignments
-
-
-# ============================================================
-# BUILD REGION STATISTICS
-# ============================================================
 
 
 def BuildRegions(
     data,
     assignments,
 ):
+    """We start buidling the regions and assigning important statistics to them"""
 
+    # We get all of the Regions
     data = data.copy()
-
     data["Region"] = data["_CELL"].map(assignments)
 
+    # Get rid of everything that does not belong to any region
     region_data = data[data["Region"].notna()].copy()
-
     if len(region_data) == 0:
-
         return pd.DataFrame()
-
     region_data["Region"] = region_data["Region"].astype(int)
 
     regions = []
-
-    # ========================================================
-    # PROCESS EACH REGION
-    # ========================================================
-
     for region_id, region in region_data.groupby("Region"):
 
+        # All of the CORE cells from that region
         core = region[region["Strength"] == "CORE"]
 
+        # ALL of the Strong + CORE cells from that region
         strong = region[
             region["Strength"].isin(
                 [
@@ -564,6 +491,7 @@ def BuildRegions(
             )
         ]
 
+        # ALL of the Strong + CORE + Support cells from that region
         support = region[
             region["Strength"].isin(
                 [
@@ -577,118 +505,80 @@ def BuildRegions(
         if len(core) == 0:
             continue
 
-        # ----------------------------------------------------
-        # WEIGHTED CENTER
-        # ----------------------------------------------------
-
+        # The strongest strategy will have the greatest influence on the center
         weights = region["Strategy_Score"].to_numpy(dtype=float)
-
         weights = weights - weights.min() + 1e-9
 
-        # ----------------------------------------------------
-        # CENTER
-        # ----------------------------------------------------
-
+        # Get all of the centers for the Parameters, not necessarily the best parameter, purely statistics
         sd_center = np.average(
             region["SD"],
             weights=weights,
         )
-
         gd_center = np.average(
             region["GD"],
             weights=weights,
         )
-
         gi_center = np.average(
             region["GI"],
             weights=weights,
         )
-
         min_mc_center = np.average(
             region["MIN_MC"],
             weights=weights,
         )
-
         max_mc_center = np.average(
             region["MAX_MC"],
             weights=weights,
         )
 
-        # ----------------------------------------------------
-        # PERFORMANCE
-        # ----------------------------------------------------
-
+        # We calculate the following for the CORE cells:
+        # - Mean of Strategy Score
+        # - Maximum of Local Density
+        # - Mean of Local Density
         core_score = core["Strategy_Score"].mean()
-
-        mean_score = region["Strategy_Score"].mean()
-
-        median_score = region["Strategy_Score"].median()
-
-        score_std = region["Strategy_Score"].std()
-
-        if pd.isna(score_std):
-
-            score_std = 0.0
-
-        # ----------------------------------------------------
-        # LOCAL DENSITY
-        # ----------------------------------------------------
-
         mean_local_density = core["Local_Density"].mean()
-
         max_local_density = core["Local_Density"].max()
 
-        # ----------------------------------------------------
-        # EVIDENCE
-        # ----------------------------------------------------
-
+        # We calculate the following for ALL cells:
+        # - Mean of Strategy Score
+        # - Median of Strategy Score
+        # - STD of Strategy Score
+        # - Mean of Evidence
+        mean_score = region["Strategy_Score"].mean()
+        median_score = region["Strategy_Score"].median()
+        score_std = region["Strategy_Score"].std()
+        if pd.isna(score_std):
+            score_std = 0.0
         evidence = region["Evidence"].mean()
 
-        # ----------------------------------------------------
-        # REGION SIZE CONFIDENCE
-        # ----------------------------------------------------
-        #
-        # Saturating function.
-        #
-        # 2 points are much less convincing than 20.
-        #
-        # But 2,000 points should not receive 1,000x
-        # the reward of 2 points.
-        # ----------------------------------------------------
+        # Statistics for Trade and Open positions
+        trade_evidence = region["Trade_Evidence"].mean()
+        mean_trade_count = region["Mean_Trade_Count"].mean()
+        mean_open_position_rate = region["Mean_Open_Position_Rate"].mean()
+        max_open_position_rate = region["Max_Open_Position_Rate"].max()
 
+        # Saturating function = 2 points are much less convincing than 20, but 2,000 points should not receive 1,000x
         size_confidence = 1.0 - np.exp(-len(core) / 20.0)
 
-        # ----------------------------------------------------
-        # STABILITY
-        # ----------------------------------------------------
-
+        # Calculating relative variability -> A region with tightly clustered scores
+        # has more stability compared to a region with more scattered scores.
         relative_region_std = score_std / max(abs(mean_score), 1e-9)
-
         region_stability = np.exp(-relative_region_std)
 
+        # Make sure the score is between 0 and 1
         region_stability = np.clip(
             region_stability,
             0,
             1,
         )
 
-        # ----------------------------------------------------
-        # DENSITY CONFIDENCE
-        # ----------------------------------------------------
-        #
-        # This is intentionally NOT bounding-box occupancy.
-        #
-        # We compare local density relative to all regions
-        # later.
-        # ----------------------------------------------------
-
-        # Temporarily store raw density.
         density_value = mean_local_density
 
-        # ----------------------------------------------------
-        # ROBUSTNESS BASE
-        # ----------------------------------------------------
-
+        # The robustness calculation goes as follows:
+        # Mean of ALL the CORE strategy scores
+        # A range from 0.5 -> 1.0 depending on size_confidence
+        # A range from 0.5 -> 1.0 depending on evidence
+        # A range from 0.5 -> 1.0 depending on region_stability
         robustness_base = (
             core_score
             * (0.50 + 0.50 * size_confidence)
@@ -698,6 +588,7 @@ def BuildRegions(
 
         regions.append(
             {
+                # ID of the region
                 "Region": int(region_id),
                 # COUNTS
                 "Core_Count": len(core),
@@ -733,6 +624,11 @@ def BuildRegions(
                 "Size_Confidence": size_confidence,
                 "Evidence": evidence,
                 "Region_Stability": region_stability,
+                # TRADE + OPEN POSITIONS
+                "Trade_Evidence": trade_evidence,
+                "Mean_Trade_Count": mean_trade_count,
+                "Mean_Open_Position_Rate": mean_open_position_rate,
+                "Max_Open_Position_Rate": max_open_position_rate,
                 # RAW ROBUSTNESS
                 "_Robustness_Base": robustness_base,
                 "_Density_Value": density_value,
@@ -740,44 +636,27 @@ def BuildRegions(
         )
 
     if len(regions) == 0:
-
         return pd.DataFrame()
-
     regions = pd.DataFrame(regions)
 
-    # ========================================================
-    # NORMALIZE LOCAL DENSITY BETWEEN REGIONS
-    # ========================================================
-
+    # Normalizing the density.
     density_min = regions["_Density_Value"].min()
-
     density_max = regions["_Density_Value"].max()
-
     if density_max > density_min:
-
+        # Basically converts the density to 0 -> least dense region and 1 -> densest region.
         regions["Density_Confidence"] = (regions["_Density_Value"] - density_min) / (
             density_max - density_min
         )
-
     else:
-
         regions["Density_Confidence"] = 1.0
 
-    # Don't allow density to completely destroy a region's
-    # score.
-
+    # Don't allow density to completely destroy a region's score.
     regions["Density_Confidence"] = 0.50 + 0.50 * regions["Density_Confidence"]
 
-    # ========================================================
-    # FINAL ROBUSTNESS
-    # ========================================================
-
+    # Final Robustness
     regions["Robustness"] = regions["_Robustness_Base"] * regions["Density_Confidence"]
 
-    # ========================================================
-    # CLEAN TEMPORARY COLUMNS
-    # ========================================================
-
+    # Clean the temporary collumns
     regions = regions.drop(
         columns=[
             "_Robustness_Base",
@@ -785,10 +664,7 @@ def BuildRegions(
         ]
     )
 
-    # ========================================================
-    # SORT
-    # ========================================================
-
+    # Sort based on Robustness, Core_Score and Core_Count
     regions = regions.sort_values(
         [
             "Robustness",
@@ -801,27 +677,15 @@ def BuildRegions(
     return regions
 
 
-# ============================================================
-# FILTER TINY REGIONS
-# ============================================================
-
-
 def FilterRegions(
     regions,
     min_core_points=3,
 ):
-
+    """Filter any tiny regions, if any region has less than min_core_points CORE points we filter it out"""
     if len(regions) == 0:
         return regions
-
     regions = regions[regions["Core_Count"] >= min_core_points].copy()
-
     return regions.reset_index(drop=True)
-
-
-# ============================================================
-# FIND PROMISING 5D DENSITY REGIONS
-# ============================================================
 
 
 def FindPromisingRegions5D(
@@ -829,13 +693,12 @@ def FindPromisingRegions5D(
     Phase,
     top_n=10,
 ):
+    """This function represents the entire pipeline wrapped inside one function"""
 
+    # Get the config for the current phase.
     config = GetPhaseConfig(Phase)
 
-    # --------------------------------------------------------
-    # GRID
-    # --------------------------------------------------------
-
+    # Normalizing data
     data = AddGridCoordinates(
         strategies,
         Phase,
@@ -845,65 +708,40 @@ def FindPromisingRegions5D(
     print("=" * 60)
     print("GRID CONFIGURATION")
     print("=" * 60)
-
     print(f"Phase          : {Phase}")
-
     print(f"Parameter step : " f"{config['PARAM_STEP']}")
-
     print(f"MC step        : " f"{config['MC_STEP']}")
-
     print(f"Density radius : " f"{config['DENSITY_RADIUS']}")
-
     print(f"Max region distance : " f"{config['MAX_REGION_DISTANCE']}")
-
     print(f"Total points   : " f"{len(data):,}")
-
     print("=" * 60)
 
-    # --------------------------------------------------------
-    # CLASSIFY
-    # --------------------------------------------------------
-
+    # Find CORE, Strong, Support and Weak points
     data = ClassifyStrength(data)
 
-    # --------------------------------------------------------
-    # LOCAL DENSITY
-    # --------------------------------------------------------
-
+    # Density of each cell
     data = CalculateLocalDensity(
         data,
         Phase,
     )
 
-    # --------------------------------------------------------
-    # FIND PEAKS
-    # --------------------------------------------------------
-
+    # Find all of the peaks
     peaks = FindDensityPeaks(
         data,
         min_peak_distance=3,
     )
-
     if len(peaks) == 0:
-
         print("No density peaks found.")
-
         return pd.DataFrame()
 
-    # --------------------------------------------------------
-    # ASSIGN CORE POINTS
-    # --------------------------------------------------------
-
+    # Assign CORE points to their respective peaks
     assignments = AssignCoreToPeaks(
         data,
         peaks,
         Phase,
     )
 
-    # --------------------------------------------------------
-    # ATTACH STRONG / SUPPORT
-    # --------------------------------------------------------
-
+    # Assign Strong + Support points to their respective peaks
     assignments = AttachStrongSupport(
         data,
         assignments,
@@ -911,26 +749,18 @@ def FindPromisingRegions5D(
         Phase,
     )
 
-    # --------------------------------------------------------
-    # BUILD REGIONS
-    # --------------------------------------------------------
-
+    # Build the respective regions
     regions = BuildRegions(
         data,
         assignments,
     )
 
-    # --------------------------------------------------------
-    # FILTER
-    # --------------------------------------------------------
-
+    # Filter regions with less than min_core_points CORE cells
     regions = FilterRegions(
         regions,
         min_core_points=3,
     )
-
     if len(regions) == 0:
-
         return pd.DataFrame()
 
     return regions.head(top_n)
@@ -946,10 +776,7 @@ def ResultBias(
     print(f"Getting results for phase: {Phase}")
     print("=" * 60)
 
-    ################################################
-    # LOAD ALL OF THE RESULTS FROM THE GIVEN PHASE #
-    ################################################
-
+    # Load data from all .parquet files.
     all_results = []
     file_count = 0
     for root, dirs, files in os.walk("AnalysisResults"):
@@ -971,112 +798,124 @@ def ResultBias(
         raise ValueError(f"No {Phase} result files were found.")
     print(f"Found {file_count:,} matching files.")
 
-    ##################################
-    # CONCATANATE ALL OF THE RESULTS #
-    ##################################
-
+    # Concatanate results
     df = pd.concat(
         all_results,
         ignore_index=True,
     )
     print(f"Loaded {len(df):,} profitable " f"result rows.")
 
-    ###################################################
-    # CHECK IF ALL OF THE REQUIRED COLLUMNS ARE THERE #
-    ###################################################
-
-    required_columns = STRATEGY_COLUMNS + ["Average_Profit"]
+    # Check if any required collumn is missing
+    required_columns = STRATEGY_COLUMNS + [
+        "Average_Profit",
+        "Open_Position_Rate",
+        "Total_Trade_Count",
+    ]
     missing_columns = [
         column for column in required_columns if column not in df.columns
     ]
     if missing_columns:
         raise ValueError(f"Missing columns: " f"{missing_columns}")
 
-    ############################################
-    # SAFETY CHECK FOR MARKET CRASH PARAMETERS #
-    ############################################
-
+    # Safety check for Market Crash Parameters
     df = df[df["MIN_MC"] <= df["MAX_MC"]].copy()
 
-    #################################
-    # GROUP BY THE STRATEGY COLUMNS #
-    #################################
-
+    # Group Parameters by the Strategy Columns, with the added statistics based on Average_Profit.
     grouped = (
-        df.groupby(STRATEGY_COLUMNS)["Average_Profit"]
+        df.groupby(STRATEGY_COLUMNS)
         .agg(
-            Mean_Profit="mean",
-            Median_Profit="median",
-            Min_Profit="min",
-            Max_Profit="max",
-            Std_Profit="std",
-            Count="count",
-            Profit_P25=lambda x: np.percentile(x, 25),
+            Mean_Profit=(
+                "Average_Profit",
+                "mean",
+            ),
+            Median_Profit=(
+                "Average_Profit",
+                "median",
+            ),
+            Min_Profit=(
+                "Average_Profit",
+                "min",
+            ),
+            Max_Profit=(
+                "Average_Profit",
+                "max",
+            ),
+            Std_Profit=(
+                "Average_Profit",
+                "std",
+            ),
+            Count=(
+                "Average_Profit",
+                "count",
+            ),
+            Profit_P25=(
+                "Average_Profit",
+                lambda x: np.percentile(x, 25),
+            ),
+            # -------------------------
+            # POSITION STATISTICS
+            # -------------------------
+            Mean_Open_Position_Rate=(
+                "Open_Position_Rate",
+                "mean",
+            ),
+            Max_Open_Position_Rate=(
+                "Open_Position_Rate",
+                "max",
+            ),
+            # -------------------------
+            # TRADE STATISTICS
+            # -------------------------
+            Mean_Trade_Count=(
+                "Total_Trade_Count",
+                "mean",
+            ),
+            Median_Trade_Count=(
+                "Total_Trade_Count",
+                "median",
+            ),
+            Total_Trade_Count=(
+                "Total_Trade_Count",
+                "sum",
+            ),
         )
         .reset_index()
     )
-
     print("Unique SD/GD/GI/MIN_MC/MAX_MC " f"strategies: {len(grouped):,}")
 
-    # ========================================================
-    # SCORE STRATEGIES
-    # ========================================================
-
+    # Calculate the Strategie's scores
     grouped = ScoreStrategies(grouped)
-
     grouped = grouped.sort_values(
         "Strategy_Score",
         ascending=False,
     ).reset_index(drop=True)
 
-    # ========================================================
-    # SCORE DISTRIBUTION
-    # ========================================================
-
     print()
     print("=" * 60)
     print("STRATEGY SCORE DISTRIBUTION")
     print("=" * 60)
-
     print(f"Best score   : " f"{grouped['Strategy_Score'].max():.6f}")
-
     print(f"Median score : " f"{grouped['Strategy_Score'].median():.6f}")
-
     print(f"P90 score    : " f"{grouped['Strategy_Score'].quantile(0.90):.6f}")
-
     print(f"P95 score    : " f"{grouped['Strategy_Score'].quantile(0.95):.6f}")
-
     print(f"P98 score    : " f"{grouped['Strategy_Score'].quantile(0.98):.6f}")
-
     print("=" * 60)
 
-    # ========================================================
-    # FIND DENSITY BASINS
-    # ========================================================
-
+    # Find all of the promising regions of the given data points.
     regions = FindPromisingRegions5D(
         strategies=grouped,
         Phase=Phase,
         top_n=top_n,
     )
-
     if len(regions) == 0:
-
         print()
         print("No sufficiently strong regions found.")
-
         return []
 
-    # ========================================================
-    # DISPLAY
-    # ========================================================
-
     print()
-
     print("=" * 170)
     print("PROMISING 5D DENSITY REGIONS")
     print("=" * 170)
-
     display_columns = [
         "Region",
         "Core_Count",
@@ -1102,23 +941,20 @@ def ResultBias(
         "Size_Confidence",
         "Evidence",
         "Region_Stability",
+        "Mean_Trade_Count",
+        "Trade_Evidence",
+        "Mean_Open_Position_Rate",
+        "Max_Open_Position_Rate",
         "Density_Confidence",
         "Robustness",
     ]
-
     print(regions[display_columns].to_string(index=False))
-
     print("=" * 170)
 
-    # ========================================================
-    # SAVE
-    # ========================================================
-
     output_path = os.path.join(
-        "AnalysisResults",
+        "TempFiles",
         f"{Phase}_PromisingRegions5D.parquet",
     )
-
     regions.to_parquet(
         output_path,
         index=False,
@@ -1128,10 +964,7 @@ def ResultBias(
     print("Saved regions to:")
     print(output_path)
 
-    # ========================================================
-    # RETURN SIMPLIFIED RESULTS
-    # ========================================================
-
+    # Return only the data we need
     results = (
         regions[
             [
@@ -1168,13 +1001,5 @@ def ResultBias(
     return results
 
 
-# ============================================================
-# MAIN
-# ============================================================
-
 if __name__ == "__main__":
-
-    results = ResultBias(
-        Phase="Coarse",
-        top_n=10,
-    )
+    ResultBias("Coarse", 1000)

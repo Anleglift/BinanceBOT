@@ -85,13 +85,16 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
 
     money = np.full(size, 500.0)
     shares = np.zeros(size)
+    last_price = np.zeros(size)
 
     # changes = np.zeros((size, 10000), dtype=np.float32)
     change_count = np.zeros(size, dtype=np.int32)
 
     initialized = np.zeros(size, dtype=np.bool_)
 
-    crashing = np.zeros(size, dtype=np.bool_)
+    market_reference = np.zeros(size, dtype=np.float64)
+    market_lowest = np.zeros(size, dtype=np.float64)
+    market_crashing = np.zeros(size, dtype=np.bool_)
     crashing_counter = 0
 
     for i in range(len(prices)):
@@ -99,12 +102,59 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
         coin = coins[i]
         price = prices[i]
 
+        last_price[coin] = price
+
         if not initialized[coin]:
             reference[coin] = price
             lowest[coin] = price
             highest[coin] = price
+
+            market_reference[coin] = price
+            market_lowest[coin] = price
+
             initialized[coin] = True
             continue
+
+        market_crash_count = crashing_counter
+        if not market_crashing[coin]:
+
+            # Track latest/highest reference price
+            if price > market_reference[coin]:
+                market_reference[coin] = price
+
+            market_change = (
+                (price - market_reference[coin]) / market_reference[coin] * 100
+            )
+
+            # Coin enters market crash
+            if market_change <= -SD:
+                market_crashing[coin] = True
+                market_lowest[coin] = price
+
+                crashing_counter += 1
+
+            market_crash_count = crashing_counter
+
+        else:
+
+            # Track lowest point of crash
+            if price < market_lowest[coin]:
+                market_lowest[coin] = price
+
+            market_rebound = (price - market_lowest[coin]) / market_lowest[coin] * 100
+
+            if market_rebound >= GI:
+                market_crash_count = crashing_counter
+
+                market_crashing[coin] = False
+                crashing_counter -= 1
+
+                # Begin a fresh market cycle
+                market_reference[coin] = price
+                market_lowest[coin] = price
+
+            else:
+                market_crash_count = crashing_counter
 
         if phase[coin] == 0:
 
@@ -114,10 +164,6 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
             change = (price - reference[coin]) / reference[coin] * 100
 
             if change <= -SD:
-                if not crashing[coin]:
-                    crashing[coin] = True
-                    crashing_counter += 1
-
                 lowest[coin] = price
                 phase[coin] = 1
 
@@ -128,11 +174,7 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
 
             change = (price - lowest[coin]) / lowest[coin] * 100
             if change >= GI:
-                market_crash_count = crashing_counter
                 should_buy = MIN_MC <= market_crash_count <= MAX_MC
-
-                crashing[coin] = False
-                crashing_counter -= 1
 
                 if should_buy:
                     shares[coin] = (money[coin] * (1 - TRADING_FEE)) / price
@@ -163,23 +205,47 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
 
                 phase[coin] = 0
 
-    # return money, changes, change_count
-    return money, change_count
+    final_money = money.copy()
+
+    for coin in range(size):
+        if phase[coin] == 2:
+            final_money[coin] = shares[coin] * last_price[coin]
+
+    return money, final_money, change_count, phase, initialized
 
 
 # Sudden Decrease, Gradual Decrease and Gradual Increase
 def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
     try:
-        money, change_count = AnalyzeTrades(
+        money, final_money, change_count, phase, initialized = AnalyzeTrades(
             WORKER_PRICES_TRADES, WORKER_COINS_TRADES, SD, GD, GI, MIN_MC, MAX_MC
         )
 
         Results = []
         for coin in SYMBOLS_ID.values():
-            Results.append((coin, money[coin], change_count[coin]))
-        Results.sort(key=lambda x: x[1], reverse=True)
+            Results.append(
+                {
+                    "ID": int(coin),
+                    "Final Portfolio": float(final_money[coin]),
+                    "Realized Money": float(money[coin]),
+                    "Open Position": bool(phase[coin] == 2),
+                    "Trade Count": int(change_count[coin]),
+                }
+            )
+        Results.sort(key=lambda x: x["Final Portfolio"], reverse=True)
 
-        Average_Profit = np.mean((money - 500.0) / 500.0 * 100.0)
+        active_coin_count = int(np.sum(initialized))
+        open_position_count = int(np.sum((phase == 2) & initialized))
+        if active_coin_count > 0:
+            open_position_rate = open_position_count / active_coin_count * 100
+        else:
+            open_position_rate = 0.0
+        total_trade_count = int(np.sum(change_count[initialized]))
+
+        if active_coin_count > 0:
+            Average_Profit = np.mean((final_money[initialized] - 500.0) / 500.0 * 100.0)
+        else:
+            Average_Profit = 0.0
 
         return {
             "SD": SD,
@@ -188,6 +254,10 @@ def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
             "MIN_MC": MIN_MC,
             "MAX_MC": MAX_MC,
             "Average_Profit": Average_Profit,
+            "Open_Position_Count": open_position_count,
+            "Open_Position_Rate": open_position_rate,
+            "Total_Trade_Count": total_trade_count,
+            "Active_Coin_Count": active_coin_count,
             "Statistics": Results,
         }
     except Exception as e:
@@ -203,6 +273,10 @@ def InitializeData(
     MAXIMUM_SD,
     MAXIMUM_GD,
     MAXIMUM_GI,
+    MIN_MC_MIN,
+    MAX_MC_MIN,
+    MIN_MC_MAX,
+    MAX_MC_MAX,
     STEP,
     MC_DIV,
     DAY,
@@ -239,8 +313,12 @@ def InitializeData(
             gradual_increase = MINIMUM_GI
             while gradual_increase <= MAXIMUM_GI:
 
-                for MIN_MC in [x for x in range(31) if x % MC_DIV == 0]:
-                    for MAX_MC in [x for x in range(31) if x % MC_DIV == 0]:
+                for MIN_MC in [
+                    x for x in range(MIN_MC_MIN, MAX_MC_MIN + 1) if x % MC_DIV == 0
+                ]:
+                    for MAX_MC in [
+                        x for x in range(MIN_MC_MAX, MAX_MC_MAX + 1) if x % MC_DIV == 0
+                    ]:
                         if MIN_MC < MAX_MC:
                             possible_combinations.append(
                                 (
@@ -303,7 +381,18 @@ def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE, BATCH):
     if Path(f"AnalysisResults/{FOLDER}/{PHASE}{BATCH}.parquet").exists():
         return
 
-    MINIMUM_SD, MINIMUM_GD, MINIMUM_GI, MAXIMUM_SD, MAXIMUM_GD, MAXIMUM_GI = PARAMETERS
+    (
+        MINIMUM_SD,
+        MINIMUM_GD,
+        MINIMUM_GI,
+        MAXIMUM_SD,
+        MAXIMUM_GD,
+        MAXIMUM_GI,
+        MIN_MC_MIN,
+        MAX_MC_MIN,
+        MIN_MC_MAX,
+        MAX_MC_MAX,
+    ) = PARAMETERS
 
     possible_combinations, WORKER_COINS, prices, coins = InitializeData(
         MINIMUM_SD,
@@ -312,6 +401,10 @@ def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE, BATCH):
         MAXIMUM_SD,
         MAXIMUM_GD,
         MAXIMUM_GI,
+        MIN_MC_MIN,
+        MAX_MC_MIN,
+        MIN_MC_MAX,
+        MAX_MC_MAX,
         STEP,
         MC_DIV,
         FOLDER,

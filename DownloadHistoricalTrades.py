@@ -218,7 +218,7 @@ def download_days(last_days, window):
 
     for i in range(last_days + 1):
         offset = timedelta(days=i)
-        end_date = datetime.now(timezone.utc).date() - offset
+        end_date = datetime.strptime("2026-09-03", "%Y-%m-%d").date() - offset
         start_date = end_date - timedelta(days=window)
 
         OUTPUT_DIR = f"HistoricalTrades/{start_date}"
@@ -236,4 +236,4 @@ def download_days(last_days, window):
 
 
 if __name__ == "__main__":
-    download_days(200, 1)
+    download_days(365, 1)

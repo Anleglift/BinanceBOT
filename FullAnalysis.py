@@ -12,21 +12,21 @@ def StartFullAnalysis(windows, window_span, overlap):
         "Coarse": {
             "P_Step": 0.5,
             "MC_Div": 5,
-            "Top_Percentage": 100,
+            "Top_Percentage": 10,
             "Last_Phase": None,
             "TOP_N": 100000,
         },
         "Detailed": {
             "P_Step": 0.1,
             "MC_Div": 3,
-            "Top_Percentage": 250,
+            "Top_Percentage": 10,
             "Last_Phase": "Coarse",
             "TOP_N": 50000,
         },
         "Fine": {
             "P_Step": 0.05,
             "MC_Div": 1,
-            "Top_Percentage": 500,
+            "Top_Percentage": 10,
             "Last_Phase": "Detailed",
             "TOP_N": 10000,
         },
@@ -34,13 +34,17 @@ def StartFullAnalysis(windows, window_span, overlap):
 
     clusters = [
         {
-            "Cluster": 0,
+            "Region": 0,
             "SD_Min": 0.0,
             "SD_Max": 10.0,
             "GD_Min": 0.0,
             "GD_Max": 10.0,
             "GI_Min": 0.0,
             "GI_Max": 10.0,
+            "MIN_MC_Min": 0,
+            "MIN_MC_Max": 30,
+            "MAX_MC_Min": 0,
+            "MAX_MC_Max": 30,
         }
     ]
     FOLDER = ""
@@ -53,6 +57,10 @@ def StartFullAnalysis(windows, window_span, overlap):
                 cluster["SD_Max"],
                 cluster["GD_Max"],
                 cluster["GI_Max"],
+                cluster["MIN_MC_Min"],
+                cluster["MIN_MC_Max"],
+                cluster["MAX_MC_Min"],
+                cluster["MAX_MC_Max"],
             )
             for i in range(1, windows + 1):
                 offset = timedelta(days=i * overlap)
@@ -68,10 +76,10 @@ def StartFullAnalysis(windows, window_span, overlap):
                     Phases[Phase]["TOP_N"],
                     PARAMETERS,
                     Phase,
-                    cluster["Cluster"],
+                    cluster["Region"],
                 )
         clusters = ResultBias(Phase, Phases[Phase]["Top_Percentage"])
 
 
 if __name__ == "__main__":
-    StartFullAnalysis(44, 7, 3)
+    StartFullAnalysis(25, 14, 7)
