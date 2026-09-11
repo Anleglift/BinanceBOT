@@ -348,9 +348,6 @@ def AnalyzeWindow(
         Dates.append(current_date)
         current_date += timedelta(days=1)
 
-    output_folder = Path("ValidationsResults") / f"SD{SD}GI{GI}GD{GD}"
-    output_folder.mkdir(parents=True, exist_ok=True)
-
     state = InitializeAnalysisState()
     crashing_counter = 0
 
@@ -415,6 +412,13 @@ def AnalyzeWindow(
             f"ETA: {remaining / 60.0:.1f} min"
         )
 
+    output_folder = (
+        Path("ValidationsResults")
+        / f"S{START_DATE}E{END_DATE}"
+        / f"P{summary['Total_Profit_Percent']:.2f}_SD{SD:.2f}_GI{GI:.2f}_GD{GD:.2f}"
+    )
+    output_folder.mkdir(parents=True, exist_ok=True)
+
     summary_df = pd.DataFrame(daily_summaries)
     summary_path = output_folder / "Summary.parquet"
     summary_df.to_parquet(summary_path, index=False)
@@ -460,15 +464,19 @@ def AnalyzeWindow(
 
 
 if __name__ == "__main__":
-    PARAMETERS = (
-        1.577226672920091,  # SD
-        3.8758784133105304,  # GD
-        1.1789513586560534,  # GI
-        5,  # MIN_MC
-        20,  # MAX_MC
-    )
-    AnalyzeWindow(
-        PARAMETERS=PARAMETERS,
-        START_DATE="2025-12-29",
-        END_DATE="2026-03-30",
-    )
+
+    table = pq.read_table("TempFiles/Coarse_PromisingRegions5D.parquet")
+    database = table.to_pandas()
+
+    for i in range(len(database["Region"])):
+        AnalyzeWindow(
+            PARAMETERS=(
+                database["SD_MIN"][i],
+                database["GD_MIN"][i],
+                database["GI_MIN"][i],
+                database["MIN_MC_MIN"][i],
+                database["MAX_MC_MIN"][i],
+            ),
+            START_DATE="2026-07-06",
+            END_DATE="2026-08-19",
+        )

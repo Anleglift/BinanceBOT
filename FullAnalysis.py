@@ -1,85 +1,405 @@
+from ResultsAnalysis import ResultBias, GetPhaseConfig
 from HistoricalAnalysis import AnalyzeWindow
-from datetime import datetime, timedelta
-from ResultsAnalysis import ResultBias
+from datetime import date, timedelta
+from pathlib import Path
+import hashlib
+import shutil
+import json
+
+PIPELINE_VERSION = "3"
+
+DEFAULT_LATEST_WINDOW_END = "2026-08-19"
+DEFAULT_ANALYSIS_ROOT = "AnalysisResults"
+
+######################################## PHASE CONFIG ###############################################
+# P_Step and MC_Div MUST match ResultsAnalysis.PHASE_CONFIG for the same phase.
+#
+# Top_Regions = Maximum number of promising 5D regions passed into the next phase.
+# TOP_N       = Maximum number of profitable strategies retained per window / region batch.
+#####################################################################################################
+
+PHASES = {
+    "Coarse": {
+        "P_Step": 0.5,
+        "MC_Div": 5,
+        "Top_Regions": 10,
+        "TOP_N": 100000,
+    },
+    "Detailed": {
+        "P_Step": 0.1,
+        "MC_Div": 3,
+        "Top_Regions": 10,
+        "TOP_N": 50000,
+    },
+    "Fine": {
+        "P_Step": 0.05,
+        "MC_Div": 1,
+        "Top_Regions": 10,
+        "TOP_N": 10000,
+    },
+}
 
 
-def StartFullAnalysis(windows, window_span, overlap):
-    # Calibrating the indexes to better represent what they mean.
-    overlap = window_span - overlap
-    window_span -= 1
+######################################## INITIAL SEARCH REGION #####################################
+# This is the complete parameter space scanned during the Coarse phase.
+#####################################################################################################
 
-    Phases = {
-        "Coarse": {
-            "P_Step": 0.5,
-            "MC_Div": 5,
-            "Top_Percentage": 10,
-            "Last_Phase": None,
-            "TOP_N": 100000,
-        },
-        "Detailed": {
-            "P_Step": 0.1,
-            "MC_Div": 3,
-            "Top_Percentage": 10,
-            "Last_Phase": "Coarse",
-            "TOP_N": 50000,
-        },
-        "Fine": {
-            "P_Step": 0.05,
-            "MC_Div": 1,
-            "Top_Percentage": 10,
-            "Last_Phase": "Detailed",
-            "TOP_N": 10000,
-        },
+INITIAL_REGION = {
+    "Region": 0,
+    "SD_Min": 0.0,
+    "SD_Max": 10.0,
+    "GD_Min": 0.0,
+    "GD_Max": 10.0,
+    "GI_Min": 0.0,
+    "GI_Max": 10.0,
+    "MIN_MC_Min": 0,
+    "MIN_MC_Max": 30,
+    "MAX_MC_Min": 0,
+    "MAX_MC_Max": 30,
+}
+
+
+def ValidateInputs(
+    windows,
+    window_span,
+    overlap,
+    latest_window_end,
+):
+    """
+    Validate the rolling-window configuration before starting an expensive analysis.
+    """
+
+    if windows <= 0:
+        raise ValueError("windows must be greater than 0.")
+    if window_span <= 0:
+        raise ValueError("window_span must be greater than 0.")
+    if overlap < 0:
+        raise ValueError("overlap cannot be negative.")
+
+    if overlap >= window_span:
+        raise ValueError(
+            "overlap must be smaller than window_span. "
+            "Otherwise consecutive windows would not move backwards."
+        )
+
+    try:
+        latest_end = date.fromisoformat(str(latest_window_end))
+    except ValueError as error:
+        raise ValueError("latest_window_end must follow YYYY-MM-DD.") from error
+
+    return latest_end
+
+
+def ValidatePhaseConfiguration():
+    """
+    Guarantees that the controller and ResultsAnalysis agree about the grid used by every phase.
+
+    If these values disagree, ResultsAnalysis would map tested strategies to the wrong 5D cells.
+    """
+
+    for Phase, config in PHASES.items():
+        results_config = GetPhaseConfig(Phase)
+
+        if float(config["P_Step"]) != float(results_config["PARAM_STEP"]):
+            raise ValueError(
+                f"{Phase} P_Step mismatch: "
+                f"StartFullAnalysis={config['P_Step']} "
+                f"ResultsAnalysis={results_config['PARAM_STEP']}"
+            )
+
+        if int(config["MC_Div"]) != int(results_config["MC_STEP"]):
+            raise ValueError(
+                f"{Phase} MC_Div mismatch: "
+                f"StartFullAnalysis={config['MC_Div']} "
+                f"ResultsAnalysis={results_config['MC_STEP']}"
+            )
+
+        if config["Top_Regions"] <= 0:
+            raise ValueError(f"{Phase} Top_Regions must be greater than 0.")
+
+        if config["TOP_N"] <= 0:
+            raise ValueError(f"{Phase} TOP_N must be greater than 0.")
+
+
+def BuildWindowIDs(
+    windows,
+    window_span,
+    overlap,
+    latest_window_end,
+):
+    """
+    Build the exact historical windows once.
+
+    window_span is the number of calendar days INSIDE each window.
+    overlap is the number of calendar days shared by neighboring windows.
+    """
+
+    latest_end = ValidateInputs(
+        windows,
+        window_span,
+        overlap,
+        latest_window_end,
+    )
+
+    window_shift = window_span - overlap
+
+    window_ids = []
+    for window_index in range(windows):
+        end_date = latest_end - timedelta(days=window_index * window_shift)
+        start_date = end_date - timedelta(days=window_span - 1)
+        window_ids.append(f"S{start_date}E{end_date}")
+
+    return window_ids
+
+
+def BuildRunConfiguration(
+    windows,
+    window_span,
+    overlap,
+    latest_window_end,
+    window_ids,
+):
+    """
+    Build the configuration used to identify this complete analysis run.
+    """
+
+    return {
+        "Pipeline_Version": PIPELINE_VERSION,
+        "Windows": int(windows),
+        "Window_Span": int(window_span),
+        "Overlap": int(overlap),
+        "Latest_Window_End": str(latest_window_end),
+        "Window_IDs": list(window_ids),
+        "Phases": PHASES,
+        "Initial_Region": INITIAL_REGION,
     }
 
-    clusters = [
-        {
-            "Region": 0,
-            "SD_Min": 0.0,
-            "SD_Max": 10.0,
-            "GD_Min": 0.0,
-            "GD_Max": 10.0,
-            "GI_Min": 0.0,
-            "GI_Max": 10.0,
-            "MIN_MC_Min": 0,
-            "MIN_MC_Max": 30,
-            "MAX_MC_Min": 0,
-            "MAX_MC_Max": 30,
-        }
-    ]
-    FOLDER = ""
-    for Phase in Phases:
-        for cluster in clusters:
-            PARAMETERS = (
-                cluster["SD_Min"],
-                cluster["GD_Min"],
-                cluster["GI_Min"],
-                cluster["SD_Max"],
-                cluster["GD_Max"],
-                cluster["GI_Max"],
-                cluster["MIN_MC_Min"],
-                cluster["MIN_MC_Max"],
-                cluster["MAX_MC_Min"],
-                cluster["MAX_MC_Max"],
-            )
-            for i in range(1, windows + 1):
-                offset = timedelta(days=i * overlap)
-                end_date = datetime.strptime("2026-09-03", "%Y-%m-%d").date() - offset
-                start_date = end_date - timedelta(days=window_span)
 
-                FOLDER = f"S{start_date}E{end_date}"
-                print(f"ANALYZING WINDOW: {FOLDER}")
+def BuildRunID(
+    run_configuration,
+):
+    """
+    Generates a deterministic Run_ID.
+
+    Same configuration + same PIPELINE_VERSION -> same Run_ID -> resume existing work.
+    Different configuration / version -> different Run_ID -> isolated results.
+    """
+
+    canonical = json.dumps(
+        run_configuration,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+    return f"StrategySearch_" f"V{PIPELINE_VERSION}_" f"{digest}"
+
+
+def InitializeRunFolder(
+    analysis_root,
+    run_id,
+    run_configuration,
+):
+    """
+    Creates the isolated result folder and validates its manifest.
+
+    We never mix two configurations inside the same Run_ID.
+    """
+
+    run_root = Path(analysis_root) / run_id
+
+    run_root.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    manifest_path = run_root / "RunManifest.json"
+
+    if manifest_path.exists():
+        existing_configuration = json.loads(manifest_path.read_text())
+
+        if existing_configuration != run_configuration:
+            raise ValueError(
+                f"Run_ID {run_id} already exists with a different configuration. "
+                "Use another run_id or increment PIPELINE_VERSION."
+            )
+
+    else:
+        manifest_path.write_text(
+            json.dumps(
+                run_configuration,
+                indent=4,
+                sort_keys=True,
+            )
+        )
+
+    return run_root
+
+
+def BuildParameters(
+    region,
+):
+    """
+    Convert one promising-region dictionary into the tuple expected by HistoricalAnalysis.
+    """
+
+    return (
+        region["SD_Min"],
+        region["GD_Min"],
+        region["GI_Min"],
+        region["SD_Max"],
+        region["GD_Max"],
+        region["GI_Max"],
+        region["MIN_MC_Min"],
+        region["MIN_MC_Max"],
+        region["MAX_MC_Min"],
+        region["MAX_MC_Max"],
+    )
+
+
+def SavePromisingRegionsForRun(
+    Phase,
+    run_root,
+):
+    source = Path("TempFiles") / f"{Phase}_PromisingRegions5D.parquet"
+    if not source.exists():
+        return
+    destination = run_root / f"{Phase}_PromisingRegions5D.parquet"
+    shutil.copy2(
+        source,
+        destination,
+    )
+
+
+def StartFullAnalysis(
+    windows,
+    window_span,
+    overlap,
+    latest_window_end=DEFAULT_LATEST_WINDOW_END,
+    analysis_root=DEFAULT_ANALYSIS_ROOT,
+    run_id=None,
+):
+    ValidatePhaseConfiguration()
+
+    #################################
+    # INITIALIZE HISTORICAL WINDOWS #
+    #################################
+
+    window_ids = BuildWindowIDs(
+        windows=windows,
+        window_span=window_span,
+        overlap=overlap,
+        latest_window_end=latest_window_end,
+    )
+
+    ################################
+    # INITIALIZE ISOLATED RUN ROOT #
+    ################################
+
+    run_configuration = BuildRunConfiguration(
+        windows=windows,
+        window_span=window_span,
+        overlap=overlap,
+        latest_window_end=latest_window_end,
+        window_ids=window_ids,
+    )
+
+    if run_id is None:
+        run_id = BuildRunID(run_configuration)
+
+    run_root = InitializeRunFolder(
+        analysis_root=analysis_root,
+        run_id=run_id,
+        run_configuration=run_configuration,
+    )
+
+    ############################
+    # INITIALIZE SEARCH REGION #
+    ############################
+
+    regions = [INITIAL_REGION.copy()]
+
+    ######################
+    # RUN ALL THE PHASES #
+    ######################
+
+    for Phase, phase_config in PHASES.items():
+        print()
+        print("=" * 80)
+        print(f"STARTING PHASE: {Phase}")
+        print("=" * 80)
+        print(f"Regions to analyze: " f"{len(regions):,}")
+        print(f"Parameter step: " f"{phase_config['P_Step']}")
+        print(f"Market crash step: " f"{phase_config['MC_Div']}")
+        print(f"TOP_N per window / region: " f"{phase_config['TOP_N']:,}")
+        print()
+
+        if len(regions) == 0:
+            raise RuntimeError(f"No regions were available for phase {Phase}.")
+
+        regions = sorted(
+            regions,
+            key=lambda region: int(region["Region"]),
+        )
+
+        for region in regions:
+            PARAMETERS = BuildParameters(region)
+
+            batch_id = int(region["Region"])
+
+            print()
+            print("-" * 80)
+            print(f"{Phase} REGION {batch_id}")
+            print("-" * 80)
+            print(f"SD     : " f"{region['SD_Min']} -> {region['SD_Max']}")
+            print(f"GD     : " f"{region['GD_Min']} -> {region['GD_Max']}")
+            print(f"GI     : " f"{region['GI_Min']} -> {region['GI_Max']}")
+            print(f"MIN_MC : " f"{region['MIN_MC_Min']} -> {region['MIN_MC_Max']}")
+            print(f"MAX_MC : " f"{region['MAX_MC_Min']} -> {region['MAX_MC_Max']}")
+            print()
+
+            for window_id in window_ids:
+                print(f"ANALYZING WINDOW: " f"{window_id}")
+
                 AnalyzeWindow(
-                    FOLDER,
-                    Phases[Phase]["P_Step"],
-                    Phases[Phase]["MC_Div"],
-                    Phases[Phase]["TOP_N"],
+                    window_id,
+                    phase_config["P_Step"],
+                    phase_config["MC_Div"],
+                    phase_config["TOP_N"],
                     PARAMETERS,
                     Phase,
-                    cluster["Region"],
+                    batch_id,
+                    analysis_root=str(run_root),
                 )
-        clusters = ResultBias(Phase, Phases[Phase]["Top_Percentage"])
+
+        ####################################
+        # SCORE + FIND THE NEXT 5D REGIONS #
+        ####################################
+
+        regions = ResultBias(
+            Phase=Phase,
+            top_n=phase_config["Top_Regions"],
+            analysis_root=str(run_root),
+            window_ids=window_ids,
+        )
+
+        SavePromisingRegionsForRun(
+            Phase=Phase,
+            run_root=run_root,
+        )
+
+        if len(regions) == 0:
+            raise RuntimeError(f"{Phase} completed, but no promising regions survived.")
+
+        print()
+        print(f"{Phase} FINISHED -> " f"{len(regions):,} regions selected.")
 
 
 if __name__ == "__main__":
-    StartFullAnalysis(25, 14, 7)
+    StartFullAnalysis(
+        windows=11,
+        window_span=30,
+        overlap=15,
+        latest_window_end="2026-08-19",
+    )

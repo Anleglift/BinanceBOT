@@ -42,59 +42,80 @@ SYMBOLS_ID = {
     "INJUSDT": 28,
 }
 
+SIZE = len(SYMBOLS_ID)
+INITIAL_MONEY = 500.0
+TRADING_FEE = 0.00150
+MAX_PROCESSES = 8
+POOL_CHUNKSIZE = 50
+
 COINS_SHM = None
 PRICES_SHM = None
 
 WORKER_COINS_TRADES = None
 WORKER_PRICES_TRADES = None
-WORKER_COINS = None
 
 
-def InitializeWorker(shared_name, shape, dtype, COINS):
+RESULT_COLUMNS = [
+    "Window_ID",
+    "Phase",
+    "Batch_ID",
+    "SD",
+    "GD",
+    "GI",
+    "MIN_MC",
+    "MAX_MC",
+    "Average_Profit",
+    "Open_Position_Count",
+    "Open_Position_Rate",
+    "Total_Trade_Count",
+    "Active_Coin_Count",
+]
+
+
+def InitializeWorker(shared_names, shapes, dtypes):
     # Prices trade data
     global WORKER_PRICES_TRADES
     global PRICES_SHM
 
-    PRICES_SHM = shared_memory.SharedMemory(name=shared_name[0])
-    WORKER_PRICES_TRADES = np.ndarray(shape[0], dtype=dtype[0], buffer=PRICES_SHM.buf)
+    PRICES_SHM = shared_memory.SharedMemory(name=shared_names[0])
+    WORKER_PRICES_TRADES = np.ndarray(
+        shapes[0],
+        dtype=dtypes[0],
+        buffer=PRICES_SHM.buf,
+    )
 
     # Coins trade data
     global WORKER_COINS_TRADES
     global COINS_SHM
 
-    COINS_SHM = shared_memory.SharedMemory(name=shared_name[1])
-    WORKER_COINS_TRADES = np.ndarray(shape[1], dtype=dtype[1], buffer=COINS_SHM.buf)
+    COINS_SHM = shared_memory.SharedMemory(name=shared_names[1])
+    WORKER_COINS_TRADES = np.ndarray(
+        shapes[1],
+        dtype=dtypes[1],
+        buffer=COINS_SHM.buf,
+    )
 
-    # Coin and output data
-    global WORKER_COINS
 
-    WORKER_COINS = COINS
-
-
-@njit
+@njit(cache=True)
 def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
-    TRADING_FEE = 0.00150
+    phase = np.zeros(SIZE, dtype=np.int8)
 
-    size = 29
+    reference = np.zeros(SIZE, dtype=np.float64)
+    lowest = np.zeros(SIZE, dtype=np.float64)
+    highest = np.zeros(SIZE, dtype=np.float64)
 
-    phase = np.zeros(size, dtype=np.int8)
+    money = np.full(SIZE, INITIAL_MONEY, dtype=np.float64)
+    shares = np.zeros(SIZE, dtype=np.float64)
+    last_price = np.zeros(SIZE, dtype=np.float64)
 
-    reference = np.zeros(size, dtype=np.float64)
-    lowest = np.zeros(size, dtype=np.float64)
-    highest = np.zeros(size, dtype=np.float64)
+    # changes = np.zeros((SIZE, 10000), dtype=np.float32)
+    change_count = np.zeros(SIZE, dtype=np.int32)
 
-    money = np.full(size, 500.0)
-    shares = np.zeros(size)
-    last_price = np.zeros(size)
+    initialized = np.zeros(SIZE, dtype=np.bool_)
 
-    # changes = np.zeros((size, 10000), dtype=np.float32)
-    change_count = np.zeros(size, dtype=np.int32)
-
-    initialized = np.zeros(size, dtype=np.bool_)
-
-    market_reference = np.zeros(size, dtype=np.float64)
-    market_lowest = np.zeros(size, dtype=np.float64)
-    market_crashing = np.zeros(size, dtype=np.bool_)
+    market_reference = np.zeros(SIZE, dtype=np.float64)
+    market_lowest = np.zeros(SIZE, dtype=np.float64)
+    market_crashing = np.zeros(SIZE, dtype=np.bool_)
     crashing_counter = 0
 
     for i in range(len(prices)):
@@ -123,7 +144,7 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
                 market_reference[coin] = price
 
             market_change = (
-                (price - market_reference[coin]) / market_reference[coin] * 100
+                (price - market_reference[coin]) / market_reference[coin] * 100.0
             )
 
             # Coin enters market crash
@@ -141,9 +162,10 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
             if price < market_lowest[coin]:
                 market_lowest[coin] = price
 
-            market_rebound = (price - market_lowest[coin]) / market_lowest[coin] * 100
+            market_rebound = (price - market_lowest[coin]) / market_lowest[coin] * 100.0
 
             if market_rebound >= GI:
+                # Keep the count from the exact recovery moment, before removing this coin.
                 market_crash_count = crashing_counter
 
                 market_crashing[coin] = False
@@ -161,7 +183,7 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
             if price > reference[coin]:
                 reference[coin] = price
 
-            change = (price - reference[coin]) / reference[coin] * 100
+            change = (price - reference[coin]) / reference[coin] * 100.0
 
             if change <= -SD:
                 lowest[coin] = price
@@ -172,12 +194,12 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
             if price < lowest[coin]:
                 lowest[coin] = price
 
-            change = (price - lowest[coin]) / lowest[coin] * 100
+            change = (price - lowest[coin]) / lowest[coin] * 100.0
             if change >= GI:
                 should_buy = MIN_MC <= market_crash_count <= MAX_MC
 
                 if should_buy:
-                    shares[coin] = (money[coin] * (1 - TRADING_FEE)) / price
+                    shares[coin] = money[coin] * (1.0 - TRADING_FEE) / price
 
                     highest[coin] = price
                     phase[coin] = 2
@@ -193,251 +215,412 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
             if price > highest[coin]:
                 highest[coin] = price
 
-            change = (price - highest[coin]) / highest[coin] * 100
+            change = (price - highest[coin]) / highest[coin] * 100.0
 
             if change <= -GD:
-                money[coin] = shares[coin] * price * (1 - TRADING_FEE)
+                money[coin] = shares[coin] * price * (1.0 - TRADING_FEE)
                 change_count[coin] += 1
 
                 reference[coin] = price
                 lowest[coin] = price
                 highest[coin] = price
+                shares[coin] = 0.0
 
                 phase[coin] = 0
 
     final_money = money.copy()
 
-    for coin in range(size):
+    # Mark open positions at their liquidation value, including the exit fee.
+    for coin in range(SIZE):
         if phase[coin] == 2:
-            final_money[coin] = shares[coin] * last_price[coin]
+            final_money[coin] = shares[coin] * last_price[coin] * (1.0 - TRADING_FEE)
 
-    return money, final_money, change_count, phase, initialized
+    return final_money, change_count, phase, initialized
 
 
-# Sudden Decrease, Gradual Decrease and Gradual Increase
 def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
     try:
-        money, final_money, change_count, phase, initialized = AnalyzeTrades(
-            WORKER_PRICES_TRADES, WORKER_COINS_TRADES, SD, GD, GI, MIN_MC, MAX_MC
+        final_money, change_count, phase, initialized = AnalyzeTrades(
+            WORKER_PRICES_TRADES,
+            WORKER_COINS_TRADES,
+            SD,
+            GD,
+            GI,
+            MIN_MC,
+            MAX_MC,
         )
-
-        Results = []
-        for coin in SYMBOLS_ID.values():
-            Results.append(
-                {
-                    "ID": int(coin),
-                    "Final Portfolio": float(final_money[coin]),
-                    "Realized Money": float(money[coin]),
-                    "Open Position": bool(phase[coin] == 2),
-                    "Trade Count": int(change_count[coin]),
-                }
-            )
-        Results.sort(key=lambda x: x["Final Portfolio"], reverse=True)
 
         active_coin_count = int(np.sum(initialized))
         open_position_count = int(np.sum((phase == 2) & initialized))
+
         if active_coin_count > 0:
-            open_position_rate = open_position_count / active_coin_count * 100
+            open_position_rate = open_position_count / active_coin_count * 100.0
+            average_profit = float(
+                np.mean(
+                    (final_money[initialized] - INITIAL_MONEY) / INITIAL_MONEY * 100.0
+                )
+            )
         else:
             open_position_rate = 0.0
+            average_profit = 0.0
+
         total_trade_count = int(np.sum(change_count[initialized]))
 
-        if active_coin_count > 0:
-            Average_Profit = np.mean((final_money[initialized] - 500.0) / 500.0 * 100.0)
-        else:
-            Average_Profit = 0.0
-
         return {
-            "SD": SD,
-            "GD": GD,
-            "GI": GI,
-            "MIN_MC": MIN_MC,
-            "MAX_MC": MAX_MC,
-            "Average_Profit": Average_Profit,
+            "SD": float(SD),
+            "GD": float(GD),
+            "GI": float(GI),
+            "MIN_MC": int(MIN_MC),
+            "MAX_MC": int(MAX_MC),
+            "Average_Profit": average_profit,
             "Open_Position_Count": open_position_count,
-            "Open_Position_Rate": open_position_rate,
+            "Open_Position_Rate": float(open_position_rate),
             "Total_Trade_Count": total_trade_count,
             "Active_Coin_Count": active_coin_count,
-            "Statistics": Results,
         }
+
     except Exception as e:
-        print(
-            f"There has been an error for analytics of trades with Sudden Decrease: {SD:.2f}%,\nGradual Decrease: {GD:.2f}%,\nGradual Increase: {GI:.2f}%,\nMinimum Market Crash: {MIN_MC},\nMaximum Market Crash: {MAX_MC},\nERROR --> {e}"
+        raise RuntimeError(
+            "There has been an error for analytics of trades with "
+            f"Sudden Decrease: {SD:.2f}%, "
+            f"Gradual Decrease: {GD:.2f}%, "
+            f"Gradual Increase: {GI:.2f}%, "
+            f"Minimum Market Crash: {MIN_MC}, "
+            f"Maximum Market Crash: {MAX_MC}."
+        ) from e
+
+
+def ParseWindowID(WINDOW_ID):
+    if not WINDOW_ID.startswith("S") or "E" not in WINDOW_ID:
+        raise ValueError(
+            "WINDOW_ID must follow the format "
+            "SYYYY-MM-DDEYYYY-MM-DD, for example "
+            "S2026-07-21E2026-08-19."
         )
+
+    start_text, end_text = WINDOW_ID[1:].split("E", 1)
+    start_date = datetime.strptime(start_text, "%Y-%m-%d").date()
+    end_date = datetime.strptime(end_text, "%Y-%m-%d").date()
+    if start_date > end_date:
+        raise ValueError(
+            f"Window start date {start_date} cannot be after end date {end_date}."
+        )
+
+    return start_date, end_date
+
+
+def GetStepDecimals(STEP):
+    text = np.format_float_positional(float(STEP), trim="-")
+    if "." not in text:
+        return 0
+    return len(text.split(".", 1)[1])
+
+
+def GenerateParameterValues(MINIMUM, MAXIMUM, STEP):
+    if STEP <= 0:
+        raise ValueError("STEP must be greater than zero.")
+
+    if MINIMUM > MAXIMUM:
+        raise ValueError(
+            f"Minimum parameter value {MINIMUM} cannot be greater than {MAXIMUM}."
+        )
+
+    # Anchor every phase to the same zero-based grid.
+    # This prevents floating-point drift and differently-offset grids in overlapping regions.
+    tolerance = abs(STEP) * 1e-9
+    start_grid = int(np.ceil((MINIMUM - tolerance) / STEP))
+    end_grid = int(np.floor((MAXIMUM + tolerance) / STEP))
+    if start_grid > end_grid:
+        return []
+
+    decimals = GetStepDecimals(STEP)
+    return [
+        round(grid_value * STEP, decimals)
+        for grid_value in range(start_grid, end_grid + 1)
+    ]
+
+
+def GenerateMarketCrashValues(MINIMUM, MAXIMUM, MC_DIV):
+    if MC_DIV <= 0:
+        raise ValueError("MC_DIV must be greater than zero.")
+
+    if MINIMUM > MAXIMUM:
+        raise ValueError(
+            f"Minimum market-crash value {MINIMUM} cannot be greater than {MAXIMUM}."
+        )
+
+    first_value = ((int(MINIMUM) + MC_DIV - 1) // MC_DIV) * MC_DIV
+    return list(range(first_value, int(MAXIMUM) + 1, MC_DIV))
+
+
+def LoadWindowTrades(WINDOW_ID):
+    start_date, end_date = ParseWindowID(WINDOW_ID)
+
+    coins_trades = []
+    current_date = start_date
+    while current_date <= end_date:
+        day_folder = Path("HistoricalTrades") / str(current_date)
+        if not day_folder.exists():
+            raise FileNotFoundError(
+                f"Historical data folder does not exist: {day_folder}"
+            )
+        parquet_files = sorted(day_folder.glob("*.parquet"))
+
+        if not parquet_files:
+            raise FileNotFoundError(f"No parquet files found in: {day_folder}")
+
+        for file in parquet_files:
+            coin_name = file.name.split("_")[0]
+            if coin_name not in SYMBOLS_ID:
+                continue
+            table = pq.read_table(
+                file,
+                columns=["timestamp", "price"],
+            )
+            database = table.to_pandas()
+            database = database.dropna(
+                subset=["timestamp", "price"],
+            )
+            database = database[np.isfinite(database["price"])].copy()
+            database = database[database["price"] > 0.0]
+
+            if len(database) == 0:
+                continue
+
+            database["coin_id"] = SYMBOLS_ID[coin_name]
+            coins_trades.append(database[["timestamp", "price", "coin_id"]])
+
+        current_date += timedelta(days=1)
+
+    if not coins_trades:
+        raise RuntimeError(f"No recognized historical trades found for {WINDOW_ID}.")
+
+    coins_trades = pd.concat(
+        coins_trades,
+        ignore_index=True,
+    )
+
+    # Deterministic ordering for equal timestamps.
+    coins_trades = coins_trades.sort_values(
+        ["timestamp", "coin_id"],
+        kind="mergesort",
+    )
+
+    prices = coins_trades["price"].to_numpy(dtype=np.float64)
+    coins = coins_trades["coin_id"].to_numpy(dtype=np.int8)
+
+    return prices, coins
 
 
 def InitializeData(
-    MINIMUM_SD,
-    MINIMUM_GD,
-    MINIMUM_GI,
-    MAXIMUM_SD,
-    MAXIMUM_GD,
-    MAXIMUM_GI,
-    MIN_MC_MIN,
-    MAX_MC_MIN,
-    MIN_MC_MAX,
-    MAX_MC_MAX,
+    SD_MIN,
+    GD_MIN,
+    GI_MIN,
+    SD_MAX,
+    GD_MAX,
+    GI_MAX,
+    MIN_MC_LOWER,
+    MIN_MC_UPPER,
+    MAX_MC_LOWER,
+    MAX_MC_UPPER,
     STEP,
     MC_DIV,
-    DAY,
+    WINDOW_ID,
 ):
-    global WORKER_COINS
-
-    start_date = str(str(DAY).split("E")[0]).split("S")[1]
-    end_date = str(DAY).split("E")[1]
-
-    start = datetime.strptime(start_date, "%Y-%m-%d")
-    end = datetime.strptime(end_date, "%Y-%m-%d")
-
-    days = []
-    current_day = start
-
-    while current_day <= end:
-        days.append(current_day.strftime("%Y-%m-%d"))
-        current_day += timedelta(days=1)
-
-    COINS = os.listdir(f"HistoricalTrades/{start_date}")
-
     #######################################################
     # INITIALIZE ALL POSSIBLE COMBINATIONS FOR PARAMETERS #
     #######################################################
 
+    sudden_decrease_values = GenerateParameterValues(
+        SD_MIN,
+        SD_MAX,
+        STEP,
+    )
+    gradual_decrease_values = GenerateParameterValues(
+        GD_MIN,
+        GD_MAX,
+        STEP,
+    )
+    gradual_increase_values = GenerateParameterValues(
+        GI_MIN,
+        GI_MAX,
+        STEP,
+    )
+
+    minimum_market_crash_values = GenerateMarketCrashValues(
+        MIN_MC_LOWER,
+        MIN_MC_UPPER,
+        MC_DIV,
+    )
+    maximum_market_crash_values = GenerateMarketCrashValues(
+        MAX_MC_LOWER,
+        MAX_MC_UPPER,
+        MC_DIV,
+    )
+
+    market_crash_ranges = []
+    for MIN_MC in minimum_market_crash_values:
+        for MAX_MC in maximum_market_crash_values:
+            if MIN_MC <= MAX_MC:
+                market_crash_ranges.append(
+                    (
+                        MIN_MC,
+                        MAX_MC,
+                    )
+                )
+
     possible_combinations = []
+    for sudden_decrease in sudden_decrease_values:
+        for gradual_decrease in gradual_decrease_values:
+            for gradual_increase in gradual_increase_values:
+                for MIN_MC, MAX_MC in market_crash_ranges:
+                    possible_combinations.append(
+                        (
+                            sudden_decrease,
+                            gradual_decrease,
+                            gradual_increase,
+                            MIN_MC,
+                            MAX_MC,
+                        )
+                    )
 
-    sudden_decrease = MINIMUM_SD
-    while sudden_decrease <= MAXIMUM_SD:
-
-        gradual_decrease = MINIMUM_GD
-        while gradual_decrease <= MAXIMUM_GD:
-
-            gradual_increase = MINIMUM_GI
-            while gradual_increase <= MAXIMUM_GI:
-
-                for MIN_MC in [
-                    x for x in range(MIN_MC_MIN, MAX_MC_MIN + 1) if x % MC_DIV == 0
-                ]:
-                    for MAX_MC in [
-                        x for x in range(MIN_MC_MAX, MAX_MC_MAX + 1) if x % MC_DIV == 0
-                    ]:
-                        if MIN_MC < MAX_MC:
-                            possible_combinations.append(
-                                (
-                                    sudden_decrease,
-                                    gradual_decrease,
-                                    gradual_increase,
-                                    MIN_MC,
-                                    MAX_MC,
-                                )
-                            )
-
-                gradual_increase += STEP
-
-            gradual_decrease += STEP
-
-        sudden_decrease += STEP
+    if not possible_combinations:
+        raise ValueError(
+            "No valid parameter combinations were generated for the supplied bounds."
+        )
 
     ##################################################
     # INITIALIZE ALL COIN DATA FOR UPCOMING ANALYSIS #
     ##################################################
 
-    coins_trades = []
-    for file in COINS:
-        for DAY in days:
-            if file.endswith(".parquet"):
-                table = pq.read_table(f"HistoricalTrades/{DAY}/{file}")
+    prices, coins = LoadWindowTrades(WINDOW_ID)
 
-                database = table.to_pandas()
-                coin_name = file.split("_")[0]
-                database["coin_id"] = SYMBOLS_ID[coin_name]
-                coins_trades.append(database)
-
-    coins_trades = pd.concat(coins_trades, ignore_index=True)
-    coins_trades = coins_trades.sort_values("timestamp")
-
-    prices = coins_trades["price"].to_numpy(dtype=np.float64)
-    coins = coins_trades["coin_id"].to_numpy(dtype=np.int8)
-
-    WORKER_COINS = []
-    for coin in COINS:
-        coin_name = coin.split("_")[0]
-        WORKER_COINS.append(coin_name)
+    if len(prices) == 0:
+        raise RuntimeError(f"No historical prices were loaded for {WINDOW_ID}.")
 
     print(
-        f"TOTAL POSSIBLE COMBINATIONS: {len(possible_combinations)}\nTOTAL TRADES: {len(coins_trades)}\nNEEDED RENDITIONS: {len(possible_combinations)/25}\n"
+        f"TOTAL POSSIBLE COMBINATIONS: {len(possible_combinations):,}\n"
+        f"TOTAL TRADES: {len(prices):,}\n"
+        f"NEEDED RENDITIONS: {len(possible_combinations) / 25:,.2f}\n"
     )
-    return possible_combinations, WORKER_COINS, prices, coins
+
+    return possible_combinations, prices, coins
 
 
 def WorkerWrapper(args):
     return AnalyzeHistoricalTrades(*args)
 
 
-def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE, BATCH):
+def AnalyzeWindow(
+    FOLDER,
+    STEP,
+    MC_DIV,
+    TOP_N,
+    PARAMETERS,
+    PHASE,
+    BATCH,
+    analysis_root="AnalysisResults",
+):
     start = perf_counter()
 
-    if not Path(f"AnalysisResults/{FOLDER}").exists():
-        os.mkdir(f"AnalysisResults/{FOLDER}")
+    output_folder = Path(analysis_root) / FOLDER
+    output_folder.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
-    if Path(f"AnalysisResults/{FOLDER}/{PHASE}{BATCH}.parquet").exists():
+    output_path = output_folder / f"{PHASE}{BATCH}.parquet"
+
+    if output_path.exists():
+        print(f"Skipping existing analysis: {output_path}")
         return
 
     (
-        MINIMUM_SD,
-        MINIMUM_GD,
-        MINIMUM_GI,
-        MAXIMUM_SD,
-        MAXIMUM_GD,
-        MAXIMUM_GI,
-        MIN_MC_MIN,
-        MAX_MC_MIN,
-        MIN_MC_MAX,
-        MAX_MC_MAX,
+        SD_MIN,
+        GD_MIN,
+        GI_MIN,
+        SD_MAX,
+        GD_MAX,
+        GI_MAX,
+        MIN_MC_LOWER,
+        MIN_MC_UPPER,
+        MAX_MC_LOWER,
+        MAX_MC_UPPER,
     ) = PARAMETERS
 
-    possible_combinations, WORKER_COINS, prices, coins = InitializeData(
-        MINIMUM_SD,
-        MINIMUM_GD,
-        MINIMUM_GI,
-        MAXIMUM_SD,
-        MAXIMUM_GD,
-        MAXIMUM_GI,
-        MIN_MC_MIN,
-        MAX_MC_MIN,
-        MIN_MC_MAX,
-        MAX_MC_MAX,
+    possible_combinations, prices, coins = InitializeData(
+        SD_MIN,
+        GD_MIN,
+        GI_MIN,
+        SD_MAX,
+        GD_MAX,
+        GI_MAX,
+        MIN_MC_LOWER,
+        MIN_MC_UPPER,
+        MAX_MC_LOWER,
+        MAX_MC_UPPER,
         STEP,
         MC_DIV,
         FOLDER,
     )
 
-    price_shm = shared_memory.SharedMemory(create=True, size=prices.nbytes)
-    coin_shm = shared_memory.SharedMemory(create=True, size=coins.nbytes)
+    price_shm = None
+    coin_shm = None
 
     try:
+        price_shm = shared_memory.SharedMemory(
+            create=True,
+            size=prices.nbytes,
+        )
+        coin_shm = shared_memory.SharedMemory(
+            create=True,
+            size=coins.nbytes,
+        )
+
         # Putting all the trades in shared memory.
         shared_prices = np.ndarray(
-            prices.shape, dtype=prices.dtype, buffer=price_shm.buf
+            prices.shape,
+            dtype=prices.dtype,
+            buffer=price_shm.buf,
         )
-        shared_coins = np.ndarray(coins.shape, dtype=coins.dtype, buffer=coin_shm.buf)
+        shared_coins = np.ndarray(
+            coins.shape,
+            dtype=coins.dtype,
+            buffer=coin_shm.buf,
+        )
 
         shared_prices[:] = prices
         shared_coins[:] = coins
 
-        SHARED_NAMES = [price_shm.name, coin_shm.name]
-        SHARED_SHAPES = [shared_prices.shape, shared_coins.shape]
-        SHARED_DTYPES = [shared_prices.dtype, shared_coins.dtype]
+        SHARED_NAMES = [
+            price_shm.name,
+            coin_shm.name,
+        ]
+        SHARED_SHAPES = [
+            shared_prices.shape,
+            shared_coins.shape,
+        ]
+        SHARED_DTYPES = [
+            shared_prices.dtype,
+            shared_coins.dtype,
+        ]
 
         CPU_COUNT = os.cpu_count() or 1
-        # PROCESSES = min(max(1, CPU_COUNT - 2), 8)
-        PROCESSES = CPU_COUNT
+        Total = len(possible_combinations)
+        PROCESSES = min(
+            max(1, CPU_COUNT - 2),
+            MAX_PROCESSES,
+            Total,
+        )
+
         print(f"Spawned {PROCESSES} processes")
 
-        Total = len(possible_combinations)
         UPDATE_INTERVAL = max(1, Total // 100)
         POOL_START = perf_counter()
 
-        Results = []
-        diferentiator = 0
+        top_results = []
+        tie_breaker = 0
+
         with Pool(
             processes=PROCESSES,
             initializer=InitializeWorker,
@@ -445,37 +628,46 @@ def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE, BATCH):
                 SHARED_NAMES,
                 SHARED_SHAPES,
                 SHARED_DTYPES,
-                WORKER_COINS,
             ),
         ) as pool:
             for i, Result in enumerate(
                 pool.imap_unordered(
                     WorkerWrapper,
                     possible_combinations,
-                    chunksize=50,
+                    chunksize=POOL_CHUNKSIZE,
                 ),
                 start=1,
             ):
-                if Result is not None and Result["Average_Profit"] > 0:
+                if Result is not None and Result["Average_Profit"] > 0.0:
+                    Result["Window_ID"] = FOLDER
+                    Result["Phase"] = PHASE
+                    Result["Batch_ID"] = int(BATCH)
+
                     profit = Result["Average_Profit"]
-                    diferentiator += 1
+                    tie_breaker += 1
 
                     item = (
                         profit,
-                        diferentiator,
+                        tie_breaker,
                         Result,
                     )
 
-                    if len(Results) < TOP_N:
-                        heapq.heappush(Results, item)
-                    elif profit > Results[0][0]:
-                        heapq.heapreplace(Results, item)
+                    if len(top_results) < TOP_N:
+                        heapq.heappush(
+                            top_results,
+                            item,
+                        )
+                    elif profit > top_results[0][0]:
+                        heapq.heapreplace(
+                            top_results,
+                            item,
+                        )
 
                 if i % UPDATE_INTERVAL == 0 or i == Total:
                     elapsed = perf_counter() - POOL_START
 
-                    speed = i / elapsed
-                    remaining = (Total - i) / speed if speed > 0 else 0
+                    speed = i / elapsed if elapsed > 0 else 0.0
+                    remaining = (Total - i) / speed if speed > 0 else 0.0
 
                     print(
                         f"{i:,}/{Total:,} "
@@ -484,21 +676,37 @@ def AnalyzeWindow(FOLDER, STEP, MC_DIV, TOP_N, PARAMETERS, PHASE, BATCH):
                         f"ETA: {remaining / 60:.1f} min"
                     )
 
-            Results = [result for profit, diferentiator, result in Results]
-            Results.sort(key=lambda x: x["Average_Profit"], reverse=True)
+        results = [result for profit, tie_breaker, result in top_results]
+        results.sort(
+            key=lambda x: x["Average_Profit"],
+            reverse=True,
+        )
 
-            df = pd.DataFrame(Results)
-            Database_Results = pa.Table.from_pandas(df)
-            pq.write_table(
-                Database_Results,
-                f"AnalysisResults/{FOLDER}/{PHASE}{BATCH}.parquet",
-            )
+        if results:
+            df = pd.DataFrame(results)
+            df = df[RESULT_COLUMNS]
+        else:
+            df = pd.DataFrame(columns=RESULT_COLUMNS)
 
-            end = perf_counter()
-            print(f"Finished Analysis in: {end - start}")
+        Database_Results = pa.Table.from_pandas(
+            df,
+            preserve_index=False,
+        )
+        pq.write_table(
+            Database_Results,
+            output_path,
+            compression="zstd",
+        )
+
+        end = perf_counter()
+        print(f"Saved {len(df):,} winning strategies to: {output_path}")
+        print(f"Finished Analysis in: {end - start:.2f} seconds")
+
     finally:
-        price_shm.close()
-        price_shm.unlink()
+        if price_shm is not None:
+            price_shm.close()
+            price_shm.unlink()
 
-        coin_shm.close()
-        coin_shm.unlink()
+        if coin_shm is not None:
+            coin_shm.close()
+            coin_shm.unlink()
