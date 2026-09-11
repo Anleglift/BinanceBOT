@@ -214,26 +214,39 @@ def download_symbol(symbol, start_date, end_date, OUTPUT_DIR):
     # plot_raw_trades(df, symbol, OUTPUT_DIR)
 
 
-def download_days(last_days, window):
+def download_days(last_days):
 
     for i in range(last_days + 1):
-        offset = timedelta(days=i)
-        end_date = datetime.strptime("2026-09-03", "%Y-%m-%d").date() - offset
-        start_date = end_date - timedelta(days=window)
 
-        OUTPUT_DIR = f"HistoricalTrades/{start_date}"
+        date = datetime.strptime(
+            "2026-09-03",
+            "%Y-%m-%d",
+        ).date() - timedelta(days=i)
 
-        if not Path(OUTPUT_DIR).exists():
-            os.makedirs(OUTPUT_DIR, exist_ok=True)
+        OUTPUT_DIR = f"HistoricalTrades/{date}"
 
-        print(f"Downloading data from " f"{start_date} → {end_date}")
+        os.makedirs(
+            OUTPUT_DIR,
+            exist_ok=True,
+        )
+
+        print(f"Downloading data for {date}")
+
         for symbol in SYMBOLS:
+
             output_file = Path(OUTPUT_DIR) / f"{symbol}_aggTrades.parquet"
+
             if output_file.exists():
                 print(f"{symbol}: already downloaded")
                 continue
-            download_symbol(symbol, start_date, end_date, OUTPUT_DIR)
+
+            download_symbol(
+                symbol=symbol,
+                start_date=date,
+                end_date=date,
+                OUTPUT_DIR=OUTPUT_DIR,
+            )
 
 
 if __name__ == "__main__":
-    download_days(365, 1)
+    download_days(365)

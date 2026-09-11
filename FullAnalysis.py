@@ -6,7 +6,7 @@ import hashlib
 import shutil
 import json
 
-PIPELINE_VERSION = "3"
+PIPELINE_VERSION = "4"
 
 DEFAULT_LATEST_WINDOW_END = "2026-08-19"
 DEFAULT_ANALYSIS_ROOT = "AnalysisResults"

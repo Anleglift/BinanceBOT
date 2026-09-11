@@ -97,26 +97,36 @@ def InitializeWorker(shared_names, shapes, dtypes):
 
 
 @njit(cache=True)
-def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
-    phase = np.zeros(SIZE, dtype=np.int8)
+def ProcessTrades(
+    prices,
+    coins,
+    SD,
+    GD,
+    GI,
+    MIN_MC,
+    MAX_MC,
+    phase,
+    reference,
+    lowest,
+    highest,
+    money,
+    shares,
+    last_price,
+    change_count,
+    initialized,
+    market_reference,
+    market_lowest,
+    market_crashing,
+    crashing_counter,
+):
+    """
+    Process one already-ordered slice of historical observations.
 
-    reference = np.zeros(SIZE, dtype=np.float64)
-    lowest = np.zeros(SIZE, dtype=np.float64)
-    highest = np.zeros(SIZE, dtype=np.float64)
-
-    money = np.full(SIZE, INITIAL_MONEY, dtype=np.float64)
-    shares = np.zeros(SIZE, dtype=np.float64)
-    last_price = np.zeros(SIZE, dtype=np.float64)
-
-    # changes = np.zeros((SIZE, 10000), dtype=np.float32)
-    change_count = np.zeros(SIZE, dtype=np.int32)
-
-    initialized = np.zeros(SIZE, dtype=np.bool_)
-
-    market_reference = np.zeros(SIZE, dtype=np.float64)
-    market_lowest = np.zeros(SIZE, dtype=np.float64)
-    market_crashing = np.zeros(SIZE, dtype=np.bool_)
-    crashing_counter = 0
+    This is the ONE trading engine used by both the parameter search and
+    continuous validation. The supplied state arrays are modified in place,
+    which allows validation to process one chronological chunk at a time
+    without resetting the strategy.
+    """
 
     for i in range(len(prices)):
 
@@ -228,16 +238,126 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
 
                 phase[coin] = 0
 
+    return crashing_counter
+
+
+def InitializeTradeState():
+    """Initialize the complete mutable state used by ProcessTrades."""
+
+    return {
+        "phase": np.zeros(SIZE, dtype=np.int8),
+        "reference": np.zeros(SIZE, dtype=np.float64),
+        "lowest": np.zeros(SIZE, dtype=np.float64),
+        "highest": np.zeros(SIZE, dtype=np.float64),
+        "money": np.full(SIZE, INITIAL_MONEY, dtype=np.float64),
+        "shares": np.zeros(SIZE, dtype=np.float64),
+        "last_price": np.zeros(SIZE, dtype=np.float64),
+        "change_count": np.zeros(SIZE, dtype=np.int32),
+        "initialized": np.zeros(SIZE, dtype=np.bool_),
+        "market_reference": np.zeros(SIZE, dtype=np.float64),
+        "market_lowest": np.zeros(SIZE, dtype=np.float64),
+        "market_crashing": np.zeros(SIZE, dtype=np.bool_),
+    }
+
+
+def CalculateMarkedPortfolio(state):
+    """
+    Mark open positions at their liquidation value, including the exit fee.
+    """
+
+    final_money = state["money"].copy()
+
+    open_positions = (state["phase"] == 2) & state["initialized"]
+
+    final_money[open_positions] = (
+        state["shares"][open_positions]
+        * state["last_price"][open_positions]
+        * (1.0 - TRADING_FEE)
+    )
+
+    return final_money
+
+
+@njit(cache=True)
+def _CalculateMarkedPortfolioNumba(
+    money,
+    shares,
+    last_price,
+    phase,
+    initialized,
+):
     final_money = money.copy()
 
-    # Mark open positions at their liquidation value, including the exit fee.
     for coin in range(SIZE):
-        if phase[coin] == 2:
+        if initialized[coin] and phase[coin] == 2:
             final_money[coin] = shares[coin] * last_price[coin] * (1.0 - TRADING_FEE)
+
+    return final_money
+
+
+@njit(cache=True)
+def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
+    """
+    Stateless wrapper used by the multiprocessing parameter search.
+
+    It initializes a fresh state, runs the shared ProcessTrades engine once,
+    and returns the same values as the previous implementation.
+    """
+
+    phase = np.zeros(SIZE, dtype=np.int8)
+
+    reference = np.zeros(SIZE, dtype=np.float64)
+    lowest = np.zeros(SIZE, dtype=np.float64)
+    highest = np.zeros(SIZE, dtype=np.float64)
+
+    money = np.full(SIZE, INITIAL_MONEY, dtype=np.float64)
+    shares = np.zeros(SIZE, dtype=np.float64)
+    last_price = np.zeros(SIZE, dtype=np.float64)
+
+    # changes = np.zeros((SIZE, 10000), dtype=np.float32)
+    change_count = np.zeros(SIZE, dtype=np.int32)
+
+    initialized = np.zeros(SIZE, dtype=np.bool_)
+
+    market_reference = np.zeros(SIZE, dtype=np.float64)
+    market_lowest = np.zeros(SIZE, dtype=np.float64)
+    market_crashing = np.zeros(SIZE, dtype=np.bool_)
+
+    ProcessTrades(
+        prices,
+        coins,
+        SD,
+        GD,
+        GI,
+        MIN_MC,
+        MAX_MC,
+        phase,
+        reference,
+        lowest,
+        highest,
+        money,
+        shares,
+        last_price,
+        change_count,
+        initialized,
+        market_reference,
+        market_lowest,
+        market_crashing,
+        0,
+    )
+
+    final_money = _CalculateMarkedPortfolioNumba(
+        money,
+        shares,
+        last_price,
+        phase,
+        initialized,
+    )
 
     return final_money, change_count, phase, initialized
 
 
+# Sudden Decrease, Gradual Decrease and Gradual Increase
 def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
     try:
         final_money, change_count, phase, initialized = AnalyzeTrades(
@@ -266,6 +386,8 @@ def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
 
         total_trade_count = int(np.sum(change_count[initialized]))
 
+        # Per-coin statistics are intentionally not built for every tested strategy.
+        # They were not used by ResultBias and created significant CPU / storage overhead.
         return {
             "SD": float(SD),
             "GD": float(GD),
@@ -299,8 +421,10 @@ def ParseWindowID(WINDOW_ID):
         )
 
     start_text, end_text = WINDOW_ID[1:].split("E", 1)
+
     start_date = datetime.strptime(start_text, "%Y-%m-%d").date()
     end_date = datetime.strptime(end_text, "%Y-%m-%d").date()
+
     if start_date > end_date:
         raise ValueError(
             f"Window start date {start_date} cannot be after end date {end_date}."
@@ -311,8 +435,10 @@ def ParseWindowID(WINDOW_ID):
 
 def GetStepDecimals(STEP):
     text = np.format_float_positional(float(STEP), trim="-")
+
     if "." not in text:
         return 0
+
     return len(text.split(".", 1)[1])
 
 
@@ -330,10 +456,12 @@ def GenerateParameterValues(MINIMUM, MAXIMUM, STEP):
     tolerance = abs(STEP) * 1e-9
     start_grid = int(np.ceil((MINIMUM - tolerance) / STEP))
     end_grid = int(np.floor((MAXIMUM + tolerance) / STEP))
+
     if start_grid > end_grid:
         return []
 
     decimals = GetStepDecimals(STEP)
+
     return [
         round(grid_value * STEP, decimals)
         for grid_value in range(start_grid, end_grid + 1)
@@ -350,20 +478,222 @@ def GenerateMarketCrashValues(MINIMUM, MAXIMUM, MC_DIV):
         )
 
     first_value = ((int(MINIMUM) + MC_DIV - 1) // MC_DIV) * MC_DIV
+
     return list(range(first_value, int(MAXIMUM) + 1, MC_DIV))
 
 
-def LoadWindowTrades(WINDOW_ID):
+def DetectTimestampUnit(values):
+    """
+    Detect the unit used by numeric Unix timestamps.
+    """
+
+    values = np.asarray(values)
+    if not np.issubdtype(values.dtype, np.number):
+        return None
+
+    finite = values[np.isfinite(values)]
+    if len(finite) == 0:
+        raise ValueError("No finite timestamps were found.")
+    sample = finite[
+        : min(
+            len(finite),
+            100000,
+        )
+    ]
+
+    magnitude = float(np.median(np.abs(sample)))
+    if magnitude >= 1e17:
+        return "ns"
+    if magnitude >= 1e14:
+        return "us"
+    if magnitude >= 1e11:
+        return "ms"
+
+    return "s"
+
+
+def NormalizeTimestampSeries(
+    timestamps,
+):
+    """
+    Convert a parquet timestamp column into UTC datetime64[ns].
+
+    Handles:
+    - datetime columns
+    - numeric Unix timestamps
+    - numeric Unix timestamps stored as strings
+    - normal ISO/date-time strings
+    """
+
+    series = pd.Series(
+        timestamps,
+        copy=False,
+    )
+
+    ################################
+    # ALREADY A DATETIME TYPE      #
+    ################################
+
+    if pd.api.types.is_datetime64_any_dtype(series.dtype):
+        converted = pd.to_datetime(
+            series,
+            utc=True,
+            errors="coerce",
+        )
+
+    ################################
+    # NUMERIC UNIX TIMESTAMP       #
+    ################################
+
+    elif pd.api.types.is_numeric_dtype(series.dtype):
+        numeric = pd.to_numeric(
+            series,
+            errors="coerce",
+        )
+
+        valid_numeric = numeric.dropna().to_numpy()
+        if len(valid_numeric) == 0:
+            return pd.Series(
+                pd.NaT,
+                index=series.index,
+                dtype="datetime64[ns]",
+            )
+
+        unit = DetectTimestampUnit(valid_numeric)
+        converted = pd.to_datetime(
+            numeric,
+            unit=unit,
+            utc=True,
+            errors="coerce",
+        )
+
+    ################################
+    # STRING / OBJECT TIMESTAMP    #
+    ################################
+
+    else:
+        numeric = pd.to_numeric(
+            series,
+            errors="coerce",
+        )
+
+        numeric_ratio = float(numeric.notna().mean())
+        # Numeric Unix timestamps can sometimes be stored as strings.
+        if numeric_ratio >= 0.95:
+            valid_numeric = numeric.dropna().to_numpy()
+            unit = DetectTimestampUnit(valid_numeric)
+            converted = pd.to_datetime(
+                numeric,
+                unit=unit,
+                utc=True,
+                errors="coerce",
+            )
+        else:
+            converted = pd.to_datetime(
+                series,
+                utc=True,
+                errors="coerce",
+            )
+
+    # Convert timezone-aware UTC values into a plain numpy-compatible
+    # datetime64[ns] representation. The instant itself remains UTC.
+    converted = converted.dt.tz_convert(None)
+
+    return converted
+
+
+def BuildDayTimestampMask(
+    timestamps,
+    DAY,
+):
+    """
+    Keep only observations that actually belong to DAY.
+
+    Historical day folders sometimes contain rows from the next calendar day.
+    Those rows must not leak into this day's data, otherwise adjacent folders overlap
+    and a nominal 30-day window can contain observations from a 31st calendar day.
+    """
+
+    values = np.asarray(timestamps)
+    day_start = np.datetime64(
+        str(DAY),
+        "ns",
+    )
+    day_end = day_start + np.timedelta64(
+        1,
+        "D",
+    )
+
+    if np.issubdtype(
+        values.dtype,
+        np.datetime64,
+    ):
+        return (values >= day_start) & (values < day_end)
+
+    if np.issubdtype(
+        values.dtype,
+        np.number,
+    ):
+        unit = DetectTimestampUnit(values)
+        epoch = np.datetime64(
+            "1970-01-01T00:00:00",
+            "ns",
+        )
+        start_ns = int(
+            (day_start - epoch)
+            / np.timedelta64(
+                1,
+                "ns",
+            )
+        )
+        end_ns = int(
+            (day_end - epoch)
+            / np.timedelta64(
+                1,
+                "ns",
+            )
+        )
+        divisor = {
+            "s": 1_000_000_000,
+            "ms": 1_000_000,
+            "us": 1_000,
+            "ns": 1,
+        }[unit]
+        start_value = start_ns / divisor
+        end_value = end_ns / divisor
+        return (values >= start_value) & (values < end_value)
+
+    converted = pd.to_datetime(
+        values,
+        utc=True,
+        errors="coerce",
+    )
+    start_timestamp = pd.Timestamp(
+        str(DAY),
+        tz="UTC",
+    )
+
+    end_timestamp = start_timestamp + pd.Timedelta(days=1)
+    return np.asarray((converted >= start_timestamp) & (converted < end_timestamp))
+
+
+def LoadWindowTrades(WINDOW_ID, return_timestamps=False):
     start_date, end_date = ParseWindowID(WINDOW_ID)
 
     coins_trades = []
     current_date = start_date
+
+    removed_out_of_day_rows = 0
+    loaded_rows_before_filter = 0
+
     while current_date <= end_date:
         day_folder = Path("HistoricalTrades") / str(current_date)
+
         if not day_folder.exists():
             raise FileNotFoundError(
                 f"Historical data folder does not exist: {day_folder}"
             )
+
         parquet_files = sorted(day_folder.glob("*.parquet"))
 
         if not parquet_files:
@@ -371,24 +701,69 @@ def LoadWindowTrades(WINDOW_ID):
 
         for file in parquet_files:
             coin_name = file.name.split("_")[0]
+
             if coin_name not in SYMBOLS_ID:
                 continue
+
             table = pq.read_table(
                 file,
-                columns=["timestamp", "price"],
+                columns=[
+                    "timestamp",
+                    "price",
+                ],
             )
+
             database = table.to_pandas()
+
+            ################################
+            # NORMALIZE TIMESTAMP FORMAT   #
+            ################################
+
+            database["timestamp"] = NormalizeTimestampSeries(database["timestamp"])
+
             database = database.dropna(
-                subset=["timestamp", "price"],
+                subset=[
+                    "timestamp",
+                    "price",
+                ],
             )
+
             database = database[np.isfinite(database["price"])].copy()
+
             database = database[database["price"] > 0.0]
 
             if len(database) == 0:
                 continue
 
+            loaded_rows_before_filter += len(database)
+
+            ##########################################
+            # ENFORCE THE NOMINAL DAY OF THE FOLDER #
+            ##########################################
+
+            day_mask = BuildDayTimestampMask(
+                database["timestamp"].to_numpy(copy=False),
+                current_date,
+            )
+
+            removed_out_of_day_rows += int(len(database) - np.count_nonzero(day_mask))
+
+            database = database.loc[day_mask].copy()
+
+            if len(database) == 0:
+                continue
+
             database["coin_id"] = SYMBOLS_ID[coin_name]
-            coins_trades.append(database[["timestamp", "price", "coin_id"]])
+
+            coins_trades.append(
+                database[
+                    [
+                        "timestamp",
+                        "price",
+                        "coin_id",
+                    ]
+                ]
+            )
 
         current_date += timedelta(days=1)
 
@@ -402,14 +777,37 @@ def LoadWindowTrades(WINDOW_ID):
 
     # Deterministic ordering for equal timestamps.
     coins_trades = coins_trades.sort_values(
-        ["timestamp", "coin_id"],
+        [
+            "timestamp",
+            "coin_id",
+        ],
         kind="mergesort",
     )
 
     prices = coins_trades["price"].to_numpy(dtype=np.float64)
+
     coins = coins_trades["coin_id"].to_numpy(dtype=np.int8)
 
-    return prices, coins
+    print(
+        f"LOADED ALL COIN DATA | "
+        f"Rows: {len(coins_trades):,} | "
+        f"Removed outside nominal day folders: "
+        f"{removed_out_of_day_rows:,}"
+    )
+
+    if return_timestamps:
+        timestamps = coins_trades["timestamp"].to_numpy(copy=True)
+
+        return (
+            timestamps,
+            prices,
+            coins,
+        )
+
+    return (
+        prices,
+        coins,
+    )
 
 
 def InitializeData(
