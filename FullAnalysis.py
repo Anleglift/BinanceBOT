@@ -22,7 +22,7 @@ PHASES = {
     "Coarse": {
         "P_Step": 0.5,
         "MC_Div": 5,
-        "Top_Regions": 10,
+        "Top_Regions": 15,
         "TOP_N": 100000,
     },
     "Detailed": {
@@ -402,4 +402,5 @@ if __name__ == "__main__":
         window_span=30,
         overlap=15,
         latest_window_end="2026-08-19",
+        run_id="StrategySearch_V4_e7cb4160339d",
     )

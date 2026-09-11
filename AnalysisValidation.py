@@ -701,7 +701,7 @@ if __name__ == "__main__":
 
     REGIONS_FILE = Path("TempFiles/" "Coarse_PromisingRegions5D.parquet")
 
-    START_DATE = "2026-07-21"
+    START_DATE = "2026-06-21"
 
     END_DATE = "2026-08-19"
 

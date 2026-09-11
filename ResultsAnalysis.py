@@ -81,9 +81,9 @@ PARAMETER_LIMITS = {
 
 ### SCORE STRATEGIES VARIABLES ###
 
-SAMPLE_CONFIDENCE_TARGET = 1.0
+SAMPLE_CONFIDENCE_TARGET = 3.0
 
-TRADE_TARGET = 50.0
+TRADE_TARGET = 75.0
 MEAN_TRADE_EXPONENT = 0.50
 MEDIAN_TRADE_EXPONENT = 0.75
 
@@ -1670,5 +1670,5 @@ def ResultBias(
 if __name__ == "__main__":
     ResultBias(
         "Coarse",
-        10,
+        100,
     )
