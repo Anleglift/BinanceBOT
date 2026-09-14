@@ -180,7 +180,7 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 
-HistoricalTrades/*
-AnalysisResults/*
+# HistoricalTrades/*
+# AnalysisResults/*
 TempFiles/*
 ValidationsResults/*

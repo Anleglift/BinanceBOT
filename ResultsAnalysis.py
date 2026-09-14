@@ -81,7 +81,7 @@ PARAMETER_LIMITS = {
 
 ### SCORE STRATEGIES VARIABLES ###
 
-SAMPLE_CONFIDENCE_TARGET = 7.0
+SAMPLE_CONFIDENCE_TARGET = 11.0
 
 TRADE_TARGET = 75.0
 MEAN_TRADE_EXPONENT = 0.50
@@ -1042,11 +1042,26 @@ def AddNextPhaseBounds(
     padding_cells=REGION_PADDING_CELLS,
 ):
     """
-    Adds one-cell padding around a promising region before the next phase scans it.
+    Adds padding around each promising region using the NEXT phase's
+    grid resolution.
 
-    The original region bounds are kept untouched for reporting.
-    NEXT_* columns are the padded bounds returned to StartFullAnalysis.
+    Example:
+        Coarse -> Detailed
+            PARAM padding = 0.1 * padding_cells
+            MC padding    = 3   * padding_cells
+
+        Detailed -> Fine
+            PARAM padding = 0.05 * padding_cells
+            MC padding    = 1    * padding_cells
+
+    The original region bounds remain untouched.
     """
+
+    PHASE_ORDER = {
+        "Coarse": "Detailed",
+        "Detailed": "Fine",
+        "Fine": None,
+    }
 
     if len(regions) == 0:
         return regions.copy()
@@ -1054,13 +1069,28 @@ def AddNextPhaseBounds(
     if padding_cells < 0:
         raise ValueError("padding_cells cannot be negative.")
 
-    config = GetPhaseConfig(Phase)
-    param_padding = config["PARAM_STEP"] * padding_cells
-    mc_padding = config["MC_STEP"] * padding_cells
+    next_phase = PHASE_ORDER.get(Phase)
 
-    param_decimals = GetStepDecimals(config["PARAM_STEP"])
+    # Fine has no next analysis phase.
+    # Keep its bounds unchanged if this function is accidentally called.
+    if next_phase is None:
+        return regions.copy()
+
+    next_config = GetPhaseConfig(next_phase)
+
+    param_step = next_config["PARAM_STEP"]
+    mc_step = next_config["MC_STEP"]
+
+    param_padding = param_step * padding_cells
+    mc_padding = mc_step * padding_cells
+
+    param_decimals = GetStepDecimals(param_step)
 
     result = regions.copy()
+
+    # ========================================================
+    # SD / GD / GI
+    # ========================================================
 
     for parameter in [
         "SD",
@@ -1068,19 +1098,28 @@ def AddNextPhaseBounds(
         "GI",
     ]:
         lower_limit, upper_limit = PARAMETER_LIMITS[parameter]
+        lower = result[f"{parameter}_MIN"].astype(float) - param_padding
+        upper = result[f"{parameter}_MAX"].astype(float) + param_padding
+
+        lower = np.maximum(
+            lower,
+            lower_limit,
+        )
+        upper = np.minimum(
+            upper,
+            upper_limit,
+        )
+
+        # Snap OUTWARDS to the next phase grid.
+        lower_grid = np.floor(lower / param_step + 1e-12).astype(np.int64)
+        upper_grid = np.ceil(upper / param_step - 1e-12).astype(np.int64)
 
         result[f"NEXT_{parameter}_MIN"] = np.round(
-            np.maximum(
-                result[f"{parameter}_MIN"].astype(float) - param_padding,
-                lower_limit,
-            ),
+            lower_grid * param_step,
             param_decimals,
         )
         result[f"NEXT_{parameter}_MAX"] = np.round(
-            np.minimum(
-                result[f"{parameter}_MAX"].astype(float) + param_padding,
-                upper_limit,
-            ),
+            upper_grid * param_step,
             param_decimals,
         )
 
@@ -1089,15 +1128,23 @@ def AddNextPhaseBounds(
         "MAX_MC",
     ]:
         lower_limit, upper_limit = PARAMETER_LIMITS[parameter]
+        lower = result[f"{parameter}_MIN"].astype(int) - mc_padding
+        upper = result[f"{parameter}_MAX"].astype(int) + mc_padding
 
-        result[f"NEXT_{parameter}_MIN"] = np.maximum(
-            result[f"{parameter}_MIN"].astype(int) - mc_padding,
+        lower = np.maximum(
+            lower,
             lower_limit,
-        ).astype(int)
-        result[f"NEXT_{parameter}_MAX"] = np.minimum(
-            result[f"{parameter}_MAX"].astype(int) + mc_padding,
+        )
+        upper = np.minimum(
+            upper,
             upper_limit,
-        ).astype(int)
+        )
+
+        # Again snap outwards to the next phase grid.
+        lower_grid = np.floor(lower / mc_step).astype(np.int64)
+        upper_grid = np.ceil(upper / mc_step).astype(np.int64)
+        result[f"NEXT_{parameter}_MIN"] = (lower_grid * mc_step).astype(np.int64)
+        result[f"NEXT_{parameter}_MAX"] = (upper_grid * mc_step).astype(np.int64)
 
     return result
 
