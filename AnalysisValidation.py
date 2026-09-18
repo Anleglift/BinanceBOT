@@ -699,9 +699,9 @@ if __name__ == "__main__":
     # SELECT THE EXACT REGIONS FILE YOU WANT TO VALIDATE   #
     ########################################################
 
-    REGIONS_FILE = Path("TempFiles/" "Coarse_PromisingRegions5D.parquet")
-    START_DATE = "2026-05-07"
-    END_DATE = "2026-08-19"
+    REGIONS_FILE = Path("TempFiles/" "Detailed_PromisingRegions5D.parquet")
+    START_DATE = "2026-01-01"
+    END_DATE = "2026-03-01"
 
     # Available representatives:
     # - "PEAK"
