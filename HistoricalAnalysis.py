@@ -41,19 +41,30 @@ SYMBOLS_ID = {
     "RUNEUSDT": 27,
     "INJUSDT": 28,
 }
-
 SIZE = len(SYMBOLS_ID)
 INITIAL_MONEY = 500.0
 TRADING_FEE = 0.00150
 MAX_PROCESSES = 8
 POOL_CHUNKSIZE = 50
 
-COINS_SHM = None
-PRICES_SHM = None
+# Market Physics: Dynamic Slippage Penalties
+SLIPPAGE_MAP = {
+    "BTCUSDT": 0.0005,
+    "ETHUSDT": 0.0005,
+    "DOGEUSDT": 0.003,
+    "SHIBUSDT": 0.003,
+    "PEPEUSDT": 0.003,
+    "WIFUSDT": 0.003,
+    "BONKUSDT": 0.003,
+    "FLOKIUSDT": 0.003,
+}
+SLIPPAGE_RATES = np.full(SIZE, 0.0015, dtype=np.float64)
+for sym, idx in SYMBOLS_ID.items():
+    if sym in SLIPPAGE_MAP:
+        SLIPPAGE_RATES[idx] = SLIPPAGE_MAP[sym]
 
-WORKER_COINS_TRADES = None
-WORKER_PRICES_TRADES = None
-
+COINS_SHM, PRICES_SHM = None, None
+WORKER_COINS_TRADES, WORKER_PRICES_TRADES = None, None
 
 RESULT_COLUMNS = [
     "Window_ID",
@@ -65,6 +76,9 @@ RESULT_COLUMNS = [
     "MIN_MC",
     "MAX_MC",
     "Average_Profit",
+    "Max_Drawdown",
+    "Sharpe_Ratio",
+    "Calmar_Ratio",
     "Open_Position_Count",
     "Open_Position_Rate",
     "Total_Trade_Count",
@@ -72,28 +86,39 @@ RESULT_COLUMNS = [
 ]
 
 
-def InitializeWorker(shared_names, shapes, dtypes):
-    # Prices trade data
-    global WORKER_PRICES_TRADES
-    global PRICES_SHM
+def InitializeTradeState():
+    """Function used in AnalysisValidation for coin statistics initialization."""
+    return {
+        "phase": np.zeros(SIZE, dtype=np.int8),
+        "reference": np.zeros(SIZE, dtype=np.float64),
+        "lowest": np.zeros(SIZE, dtype=np.float64),
+        "highest": np.zeros(SIZE, dtype=np.float64),
+        "money": np.full(SIZE, INITIAL_MONEY, dtype=np.float64),
+        "shares": np.zeros(SIZE, dtype=np.float64),
+        "last_price": np.zeros(SIZE, dtype=np.float64),
+        "change_count": np.zeros(SIZE, dtype=np.int32),
+        "initialized": np.zeros(SIZE, dtype=np.bool_),
+        "market_reference": np.zeros(SIZE, dtype=np.float64),
+        "market_lowest": np.zeros(SIZE, dtype=np.float64),
+        "market_crashing": np.zeros(SIZE, dtype=np.bool_),
+        "pending_action": np.zeros(SIZE, dtype=np.int8),
+        "entry_cost": np.zeros(SIZE, dtype=np.float64),
+        "portfolio_metrics": np.zeros(3, dtype=np.float64),
+        "trade_metrics": np.zeros(3, dtype=np.float64),
+    }
 
-    PRICES_SHM = shared_memory.SharedMemory(name=shared_names[0])
-    WORKER_PRICES_TRADES = np.ndarray(
-        shapes[0],
-        dtype=dtypes[0],
-        buffer=PRICES_SHM.buf,
+
+def CalculateMarkedPortfolio(state):
+    """Function used in AnalysisValidation for coin statistics, identical to _CalculateMarkedPortfolioNumba."""
+    final_money = state["money"].copy()
+    open_pos = (state["phase"] == 2) & state["initialized"]
+    final_money[open_pos] = (
+        state["shares"][open_pos]
+        * state["last_price"][open_pos]
+        * (1.0 - SLIPPAGE_RATES[open_pos])
+        * (1.0 - TRADING_FEE)
     )
-
-    # Coins trade data
-    global WORKER_COINS_TRADES
-    global COINS_SHM
-
-    COINS_SHM = shared_memory.SharedMemory(name=shared_names[1])
-    WORKER_COINS_TRADES = np.ndarray(
-        shapes[1],
-        dtype=dtypes[1],
-        buffer=COINS_SHM.buf,
-    )
+    return final_money
 
 
 @njit(cache=True)
@@ -118,210 +143,222 @@ def ProcessTrades(
     market_lowest,
     market_crashing,
     crashing_counter,
+    slippage,
+    pending_action,
+    entry_cost,
+    portfolio_metrics,
+    trade_metrics,
 ):
-    """
-    Process one already-ordered slice of historical observations.
-
-    This is the ONE trading engine used by both the parameter search and
-    continuous validation. The supplied state arrays are modified in place,
-    which allows validation to process one chronological chunk at a time
-    without resetting the strategy.
-    """
-
     for i in range(len(prices)):
-
         coin = coins[i]
         price = prices[i]
 
+        # Calculating the old and new value of the coin's portfolio.
+        old_val = money[coin] if phase[coin] != 2 else shares[coin] * last_price[coin]
         last_price[coin] = price
+        new_val = money[coin] if phase[coin] != 2 else shares[coin] * price
 
+        # If the coin is initialized we check/update the portfolio high and maximum drawdown.
+        if initialized[coin]:
+            portfolio_metrics[0] += new_val - old_val
+            if portfolio_metrics[0] > portfolio_metrics[1]:
+                portfolio_metrics[1] = portfolio_metrics[0]
+            else:
+                dd = (portfolio_metrics[1] - portfolio_metrics[0]) / portfolio_metrics[
+                    1
+                ]
+                if dd > portfolio_metrics[2]:
+                    portfolio_metrics[2] = dd
+
+        # We initialize the coin.
         if not initialized[coin]:
-            reference[coin] = price
-            lowest[coin] = price
-            highest[coin] = price
-
-            market_reference[coin] = price
-            market_lowest[coin] = price
-
+            reference[coin] = lowest[coin] = highest[coin] = price
+            market_reference[coin] = market_lowest[coin] = price
             initialized[coin] = True
+            portfolio_metrics[0] += INITIAL_MONEY
+            portfolio_metrics[1] = portfolio_metrics[0]
             continue
 
+        # Pending action is BUY.
+        if pending_action[coin] == 1:
+            # Factor in slippage of the coin for the execution price.
+            exec_price = price * (1.0 + slippage[coin])
+
+            # Get the ammount of shares factoring in the TRADING_FEE.
+            shares[coin] = money[coin] * (1.0 - TRADING_FEE) / exec_price
+
+            # Remembering the ammount of money we entered with and resetting the available money to 0.
+            entry_cost[coin] = money[coin]
+            money[coin] = 0.0
+
+            # The highest reference price becomes the execution price and we move to phase 2.
+            highest[coin] = exec_price
+            phase[coin] = 2
+
+            # No more pending action and we update the coin's total portfolio value.
+            pending_action[coin] = 0
+            portfolio_metrics[0] += shares[coin] * price - new_val
+            continue
+
+        # Pending action is SELL.
+        elif pending_action[coin] == 2:
+            # Factor in slippage of the coin for the execution price.
+            exec_price = price * (1.0 - slippage[coin])
+
+            # We calculate the percentage return of the trade.
+            trade_gross = shares[coin] * exec_price * (1.0 - TRADING_FEE)
+            trade_ret = (trade_gross - entry_cost[coin]) / entry_cost[coin]
+
+            # +1 to ammount of trades.
+            trade_metrics[0] += 1.0
+
+            # n = ammount of trades.
+            # delta = current_return - mean_return.
+            # mean_return = mean_return + delta / n.
+            # delta2 = current_return - mean_return.
+            # running_variance = running_variance + delta * delta2.
+            n = trade_metrics[0]
+            delta = trade_ret - trade_metrics[1]
+            trade_metrics[1] += delta / n
+            delta2 = trade_ret - trade_metrics[1]
+            trade_metrics[2] += delta * delta2
+
+            # Update the available ammount of money for the coin and the shares to 0.
+            money[coin] = trade_gross
+            shares[coin] = 0.0
+
+            # Reset the reference/lowest/highest prices to the current price.
+            reference[coin] = lowest[coin] = highest[coin] = price
+
+            # +1 to the ammount of trades.
+            change_count[coin] += 1
+
+            # Phase reset to start.
+            phase[coin] = 0
+
+            # No pending action and update the coin's portfolio.
+            pending_action[coin] = 0
+            portfolio_metrics[0] += money[coin] - new_val
+            continue
+
+        # Market crash counter logic
         market_crash_count = crashing_counter
         if not market_crashing[coin]:
-
-            # Track latest/highest reference price
+            # If the coin is not crashing, we update the market high reference price
             if price > market_reference[coin]:
                 market_reference[coin] = price
-
-            market_change = (
-                (price - market_reference[coin]) / market_reference[coin] * 100.0
-            )
-
-            # Coin enters market crash
-            if market_change <= -SD:
+            # If the coin goes over the sudden decrease percentage that contributes to the market crash logic.
+            if (price - market_reference[coin]) / market_reference[coin] * 100.0 <= -SD:
                 market_crashing[coin] = True
                 market_lowest[coin] = price
-
                 crashing_counter += 1
-
             market_crash_count = crashing_counter
-
         else:
-
-            # Track lowest point of crash
+            # If the coin is crashing, we update the market low reference price
             if price < market_lowest[coin]:
                 market_lowest[coin] = price
-
-            market_rebound = (price - market_lowest[coin]) / market_lowest[coin] * 100.0
-
-            if market_rebound >= GI:
-                # Keep the count from the exact recovery moment, before removing this coin.
+            # If the coin recovers by the gradual increase percentage we update the market crash logic.
+            if (price - market_lowest[coin]) / market_lowest[coin] * 100.0 >= GI:
                 market_crash_count = crashing_counter
-
                 market_crashing[coin] = False
                 crashing_counter -= 1
-
-                # Begin a fresh market cycle
-                market_reference[coin] = price
-                market_lowest[coin] = price
-
+                market_reference[coin] = market_lowest[coin] = price
             else:
                 market_crash_count = crashing_counter
 
         if phase[coin] == 0:
-
+            # We wait for the sudden drop to occur and the reference price is the highest price recorded.
             if price > reference[coin]:
                 reference[coin] = price
-
-            change = (price - reference[coin]) / reference[coin] * 100.0
-
-            if change <= -SD:
+            if (price - reference[coin]) / reference[coin] * 100.0 <= -SD:
                 lowest[coin] = price
                 phase[coin] = 1
-
         elif phase[coin] == 1:
-
+            # We wait for the gradual increase to signal a BUY.
             if price < lowest[coin]:
                 lowest[coin] = price
-
-            change = (price - lowest[coin]) / lowest[coin] * 100.0
-            if change >= GI:
-                should_buy = MIN_MC <= market_crash_count <= MAX_MC
-
-                if should_buy:
-                    shares[coin] = money[coin] * (1.0 - TRADING_FEE) / price
-
-                    highest[coin] = price
-                    phase[coin] = 2
+            if (price - lowest[coin]) / lowest[coin] * 100.0 >= GI:
+                if MIN_MC <= market_crash_count <= MAX_MC:
+                    pending_action[coin] = 1
                 else:
-                    reference[coin] = price
-                    lowest[coin] = price
-                    highest[coin] = price
-
+                    reference[coin] = lowest[coin] = highest[coin] = price
                     phase[coin] = 0
-
-        else:  # phase == 2
-
+        else:
+            # We wait for the gradual decrease to signal a SELL.
             if price > highest[coin]:
                 highest[coin] = price
-
-            change = (price - highest[coin]) / highest[coin] * 100.0
-
-            if change <= -GD:
-                money[coin] = shares[coin] * price * (1.0 - TRADING_FEE)
-                change_count[coin] += 1
-
-                reference[coin] = price
-                lowest[coin] = price
-                highest[coin] = price
-                shares[coin] = 0.0
-
-                phase[coin] = 0
+            if (price - highest[coin]) / highest[coin] * 100.0 <= -GD:
+                pending_action[coin] = 2
 
     return crashing_counter
 
 
-def InitializeTradeState():
-    """Initialize the complete mutable state used by ProcessTrades."""
-
-    return {
-        "phase": np.zeros(SIZE, dtype=np.int8),
-        "reference": np.zeros(SIZE, dtype=np.float64),
-        "lowest": np.zeros(SIZE, dtype=np.float64),
-        "highest": np.zeros(SIZE, dtype=np.float64),
-        "money": np.full(SIZE, INITIAL_MONEY, dtype=np.float64),
-        "shares": np.zeros(SIZE, dtype=np.float64),
-        "last_price": np.zeros(SIZE, dtype=np.float64),
-        "change_count": np.zeros(SIZE, dtype=np.int32),
-        "initialized": np.zeros(SIZE, dtype=np.bool_),
-        "market_reference": np.zeros(SIZE, dtype=np.float64),
-        "market_lowest": np.zeros(SIZE, dtype=np.float64),
-        "market_crashing": np.zeros(SIZE, dtype=np.bool_),
-    }
-
-
-def CalculateMarkedPortfolio(state):
-    """
-    Mark open positions at their liquidation value, including the exit fee.
-    """
-
-    final_money = state["money"].copy()
-
-    open_positions = (state["phase"] == 2) & state["initialized"]
-
-    final_money[open_positions] = (
-        state["shares"][open_positions]
-        * state["last_price"][open_positions]
-        * (1.0 - TRADING_FEE)
-    )
-
-    return final_money
-
-
 @njit(cache=True)
 def _CalculateMarkedPortfolioNumba(
-    money,
-    shares,
-    last_price,
-    phase,
-    initialized,
+    money, shares, last_price, phase, initialized, slippage
 ):
+    """If any coin has open positions we update the final_money by simulating a forced sell with slippage and trading fees included."""
     final_money = money.copy()
-
     for coin in range(SIZE):
         if initialized[coin] and phase[coin] == 2:
-            final_money[coin] = shares[coin] * last_price[coin] * (1.0 - TRADING_FEE)
-
+            final_money[coin] = (
+                shares[coin]
+                * last_price[coin]
+                * (1.0 - slippage[coin])
+                * (1.0 - TRADING_FEE)
+            )
     return final_money
 
 
 @njit(cache=True)
 def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
-    """
-    Stateless wrapper used by the multiprocessing parameter search.
+    # Initialize all of the np arrays used to track the data about the coins
 
-    It initializes a fresh state, runs the shared ProcessTrades engine once,
-    and returns the same values as the previous implementation.
-    """
-
+    # Current phase the coin is in.
     phase = np.zeros(SIZE, dtype=np.int8)
 
+    # Reference prices used in different phases.
     reference = np.zeros(SIZE, dtype=np.float64)
     lowest = np.zeros(SIZE, dtype=np.float64)
     highest = np.zeros(SIZE, dtype=np.float64)
 
+    # The money the coin has in their portfolio.
     money = np.full(SIZE, INITIAL_MONEY, dtype=np.float64)
+
+    # Shares currently owned by that coin's portfolio.
     shares = np.zeros(SIZE, dtype=np.float64)
+
+    # Last known price for that coin.
     last_price = np.zeros(SIZE, dtype=np.float64)
 
-    # changes = np.zeros((SIZE, 10000), dtype=np.float32)
+    # Number of transactions (changes to that coin's portfolio).
     change_count = np.zeros(SIZE, dtype=np.int32)
 
+    # Which coin has been initialized (spotted at least once).
     initialized = np.zeros(SIZE, dtype=np.bool_)
 
+    # Reference points used to track how many coins are crashing.
     market_reference = np.zeros(SIZE, dtype=np.float64)
     market_lowest = np.zeros(SIZE, dtype=np.float64)
     market_crashing = np.zeros(SIZE, dtype=np.bool_)
+
+    # Pending action used to buy/sell and to simulate latency.
+    pending_action = np.zeros(SIZE, dtype=np.int8)
+
+    # Records the exact amount of fiat spent to enter an active trade. It is used to calculate the percentage return upon exiting the position.
+    entry_cost = np.zeros(SIZE, dtype=np.float64)
+
+    # A 3 element array that tracks the performance of the bot:
+    # - index 0: current total portfolio value.
+    # - index 1: all time high of the portfolio value.
+    # - index 2: maximum percentage drawdown.
+    portfolio_metrics = np.zeros(3, dtype=np.float64)
+
+    # Trade metrics used to calculate the sharpe ratio using the Welford's algorithm.
+    # - index 0: number of closed trades.
+    # - index 1: running mean return.
+    # - index 2: running variance for the Sharpe Ratio.
+    trade_metrics = np.zeros(3, dtype=np.float64)
 
     ProcessTrades(
         prices,
@@ -344,50 +381,65 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
         market_lowest,
         market_crashing,
         0,
+        SLIPPAGE_RATES,
+        pending_action,
+        entry_cost,
+        portfolio_metrics,
+        trade_metrics,
     )
+
+    # Number of trades
+    n = trade_metrics[0]
+
+    # The mean return
+    mean_ret = trade_metrics[1]
+
+    # The sample variance
+    variance = trade_metrics[2] / (n - 1) if n > 1 else 0.0
+
+    # Standard deviation = sqrt(variance)
+    std_ret = np.sqrt(variance)
+
+    # Sharpe Ratio = (mean return / standard deviation)
+    sharpe = (mean_ret / std_ret) if std_ret > 0 else 0.0
+
+    # Drawdown Percentage
+    max_dd = portfolio_metrics[2] * 100.0
 
     final_money = _CalculateMarkedPortfolioNumba(
-        money,
-        shares,
-        last_price,
-        phase,
-        initialized,
+        money, shares, last_price, phase, initialized, SLIPPAGE_RATES
     )
+    return final_money, change_count, phase, initialized, max_dd, sharpe
 
-    return final_money, change_count, phase, initialized
 
-
-# Sudden Decrease, Gradual Decrease and Gradual Increase
 def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
     try:
-        final_money, change_count, phase, initialized = AnalyzeTrades(
-            WORKER_PRICES_TRADES,
-            WORKER_COINS_TRADES,
-            SD,
-            GD,
-            GI,
-            MIN_MC,
-            MAX_MC,
+        final_money, change_count, phase, initialized, max_dd, sharpe = AnalyzeTrades(
+            WORKER_PRICES_TRADES, WORKER_COINS_TRADES, SD, GD, GI, MIN_MC, MAX_MC
         )
 
         active_coin_count = int(np.sum(initialized))
         open_position_count = int(np.sum((phase == 2) & initialized))
-
         if active_coin_count > 0:
+            # Open position percentage
             open_position_rate = open_position_count / active_coin_count * 100.0
+
+            # Average profit of all coins.
             average_profit = float(
                 np.mean(
                     (final_money[initialized] - INITIAL_MONEY) / INITIAL_MONEY * 100.0
                 )
             )
-        else:
-            open_position_rate = 0.0
-            average_profit = 0.0
 
+            # Calmar ratio = average profit / maximum drawdown
+            calmar = average_profit / max_dd if max_dd > 0 else 0.0
+        else:
+            # Default if no coins have been active
+            open_position_rate = average_profit = calmar = 0.0
+
+        # Total trade count
         total_trade_count = int(np.sum(change_count[initialized]))
 
-        # Per-coin statistics are intentionally not built for every tested strategy.
-        # They were not used by ResultBias and created significant CPU / storage overhead.
         return {
             "SD": float(SD),
             "GD": float(GD),
@@ -395,419 +447,233 @@ def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
             "MIN_MC": int(MIN_MC),
             "MAX_MC": int(MAX_MC),
             "Average_Profit": average_profit,
+            "Max_Drawdown": max_dd,
+            "Sharpe_Ratio": sharpe,
+            "Calmar_Ratio": calmar,
             "Open_Position_Count": open_position_count,
             "Open_Position_Rate": float(open_position_rate),
             "Total_Trade_Count": total_trade_count,
             "Active_Coin_Count": active_coin_count,
         }
-
     except Exception as e:
-        raise RuntimeError(
-            "There has been an error for analytics of trades with "
-            f"Sudden Decrease: {SD:.2f}%, "
-            f"Gradual Decrease: {GD:.2f}%, "
-            f"Gradual Increase: {GI:.2f}%, "
-            f"Minimum Market Crash: {MIN_MC}, "
-            f"Maximum Market Crash: {MAX_MC}."
-        ) from e
+        raise RuntimeError("Error in quantitative worker.") from e
 
 
-def ParseWindowID(WINDOW_ID):
-    if not WINDOW_ID.startswith("S") or "E" not in WINDOW_ID:
-        raise ValueError(
-            "WINDOW_ID must follow the format "
-            "SYYYY-MM-DDEYYYY-MM-DD, for example "
-            "S2026-07-21E2026-08-19."
-        )
-
-    start_text, end_text = WINDOW_ID[1:].split("E", 1)
-
-    start_date = datetime.strptime(start_text, "%Y-%m-%d").date()
-    end_date = datetime.strptime(end_text, "%Y-%m-%d").date()
-
-    if start_date > end_date:
-        raise ValueError(
-            f"Window start date {start_date} cannot be after end date {end_date}."
-        )
-
-    return start_date, end_date
+def WorkerWrapper(args):
+    return AnalyzeHistoricalTrades(*args)
 
 
-def GetStepDecimals(STEP):
-    text = np.format_float_positional(float(STEP), trim="-")
+def InitializeWorker(shared_names, shapes, dtypes):
+    """Pool workers automatic initializer."""
+    global WORKER_PRICES_TRADES, PRICES_SHM
+    PRICES_SHM = shared_memory.SharedMemory(name=shared_names[0])
+    WORKER_PRICES_TRADES = np.ndarray(shapes[0], dtype=dtypes[0], buffer=PRICES_SHM.buf)
 
-    if "." not in text:
-        return 0
-
-    return len(text.split(".", 1)[1])
-
-
-def GenerateParameterValues(MINIMUM, MAXIMUM, STEP):
-    if STEP <= 0:
-        raise ValueError("STEP must be greater than zero.")
-
-    if MINIMUM > MAXIMUM:
-        raise ValueError(
-            f"Minimum parameter value {MINIMUM} cannot be greater than {MAXIMUM}."
-        )
-
-    # Anchor every phase to the same zero-based grid.
-    # This prevents floating-point drift and differently-offset grids in overlapping regions.
-    tolerance = abs(STEP) * 1e-9
-    start_grid = int(np.ceil((MINIMUM - tolerance) / STEP))
-    end_grid = int(np.floor((MAXIMUM + tolerance) / STEP))
-
-    if start_grid > end_grid:
-        return []
-
-    decimals = GetStepDecimals(STEP)
-
-    return [
-        round(grid_value * STEP, decimals)
-        for grid_value in range(start_grid, end_grid + 1)
-    ]
-
-
-def GenerateMarketCrashValues(MINIMUM, MAXIMUM, MC_DIV):
-    if MC_DIV <= 0:
-        raise ValueError("MC_DIV must be greater than zero.")
-
-    if MINIMUM > MAXIMUM:
-        raise ValueError(
-            f"Minimum market-crash value {MINIMUM} cannot be greater than {MAXIMUM}."
-        )
-
-    first_value = ((int(MINIMUM) + MC_DIV - 1) // MC_DIV) * MC_DIV
-
-    return list(range(first_value, int(MAXIMUM) + 1, MC_DIV))
+    global WORKER_COINS_TRADES, COINS_SHM
+    COINS_SHM = shared_memory.SharedMemory(name=shared_names[1])
+    WORKER_COINS_TRADES = np.ndarray(shapes[1], dtype=dtypes[1], buffer=COINS_SHM.buf)
 
 
 def DetectTimestampUnit(values):
-    """
-    Detect the unit used by numeric Unix timestamps.
-    """
-
+    """Automatically detects the time units present in the Timestamp."""
     values = np.asarray(values)
     if not np.issubdtype(values.dtype, np.number):
         return None
 
     finite = values[np.isfinite(values)]
     if len(finite) == 0:
-        raise ValueError("No finite timestamps were found.")
-    sample = finite[
-        : min(
-            len(finite),
-            100000,
-        )
-    ]
+        raise ValueError("No finite timestamps found.")
 
-    magnitude = float(np.median(np.abs(sample)))
+    magnitude = float(np.median(np.abs(finite[: min(len(finite), 100000)])))
     if magnitude >= 1e17:
         return "ns"
     if magnitude >= 1e14:
         return "us"
     if magnitude >= 1e11:
         return "ms"
-
     return "s"
 
 
-def NormalizeTimestampSeries(
-    timestamps,
-):
-    """
-    Convert a parquet timestamp column into UTC datetime64[ns].
-
-    Handles:
-    - datetime columns
-    - numeric Unix timestamps
-    - numeric Unix timestamps stored as strings
-    - normal ISO/date-time strings
+def BuildDayTimestampMask(timestamps, DAY):
+    """Creates a boolean filter (an array of True/False values) designed to select only the timestamps that fall within a specific 24-hour calendar day (DAY)
+    The function returns a boolean numpy array of the same length as the input timestamps, where True indicates that the trade or data point occurred precisely on that target DAY.
     """
 
-    series = pd.Series(
-        timestamps,
-        copy=False,
+    values = np.asarray(timestamps)
+    day_start = np.datetime64(str(DAY), "ns")
+    day_end = day_start + np.timedelta64(1, "D")
+
+    if np.issubdtype(values.dtype, np.datetime64):
+        # If the types are simple datetimes, it simply compares dates.
+        return (values >= day_start) & (values < day_end)
+    if np.issubdtype(values.dtype, np.number):
+        # If the types are numeric timestamps, we detect the time units.
+        # We then scale the day's start and end boundaries to match that unit and performs a numerical range check.
+        unit = DetectTimestampUnit(values)
+        epoch = np.datetime64("1970-01-01T00:00:00", "ns")
+        start_ns = int((day_start - epoch) / np.timedelta64(1, "ns"))
+        end_ns = int((day_end - epoch) / np.timedelta64(1, "ns"))
+        divisor = {"s": 1_000_000_000, "ms": 1_000_000, "us": 1_000, "ns": 1}[unit]
+        return (values >= start_ns / divisor) & (values < end_ns / divisor)
+
+    # If the input contains strings or other arbitrary objects, it converts them into UTC-aware pandas datetimes.
+    # We then check if they fall within the 24-hour window starting at that day's UTC timestamp.
+    converted = pd.to_datetime(values, utc=True, errors="coerce")
+    start_timestamp = pd.Timestamp(str(DAY), tz="UTC")
+    return np.asarray(
+        (converted >= start_timestamp)
+        & (converted < start_timestamp + pd.Timedelta(days=1))
     )
 
-    ################################
-    # ALREADY A DATETIME TYPE      #
-    ################################
+
+def NormalizeTimestampSeries(timestamps):
+    """Normalizes various timestamp formats (datetimes, numeric epochs, string representations) into an uniform, timezone-naive pandas datetime series."""
+    # Initialize the timestamp series
+    series = pd.Series(timestamps, copy=False)
 
     if pd.api.types.is_datetime64_any_dtype(series.dtype):
-        converted = pd.to_datetime(
-            series,
-            utc=True,
-            errors="coerce",
-        )
-
-    ################################
-    # NUMERIC UNIX TIMESTAMP       #
-    ################################
-
+        # If the input series is already a datetime type, it ensures it is parsed in UTC and strips the timezone.
+        converted = pd.to_datetime(series, utc=True, errors="coerce")
     elif pd.api.types.is_numeric_dtype(series.dtype):
-        numeric = pd.to_numeric(
-            series,
-            errors="coerce",
-        )
-
+        # If the input is numeric, it automatically detects the unit (seconds, milliseconds, microseconds, or nanoseconds).
+        # It uses DetectTimestampUnit and converts it into a proper datetime series in UTC before stripping the timezone.
+        numeric = pd.to_numeric(series, errors="coerce")
         valid_numeric = numeric.dropna().to_numpy()
         if len(valid_numeric) == 0:
-            return pd.Series(
-                pd.NaT,
-                index=series.index,
-                dtype="datetime64[ns]",
-            )
-
-        unit = DetectTimestampUnit(valid_numeric)
+            return pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
         converted = pd.to_datetime(
-            numeric,
-            unit=unit,
-            utc=True,
-            errors="coerce",
+            numeric, unit=DetectTimestampUnit(valid_numeric), utc=True, errors="coerce"
         )
-
-    ################################
-    # STRING / OBJECT TIMESTAMP    #
-    ################################
-
     else:
-        numeric = pd.to_numeric(
-            series,
-            errors="coerce",
-        )
-
-        numeric_ratio = float(numeric.notna().mean())
-        # Numeric Unix timestamps can sometimes be stored as strings.
-        if numeric_ratio >= 0.95:
+        # If the input is text or generic objects, it first checks if at least 95% of the values can be parsed as numbers.
+        numeric = pd.to_numeric(series, errors="coerce")
+        if float(numeric.notna().mean()) >= 0.95:
+            # If they are numeric strings (e.g., "1710000000000"), it treats them as epoch numbers, automatically detects their unit, and converts them.
             valid_numeric = numeric.dropna().to_numpy()
-            unit = DetectTimestampUnit(valid_numeric)
             converted = pd.to_datetime(
                 numeric,
-                unit=unit,
+                unit=DetectTimestampUnit(valid_numeric),
                 utc=True,
                 errors="coerce",
             )
         else:
-            converted = pd.to_datetime(
-                series,
-                utc=True,
-                errors="coerce",
-            )
-
-    # Convert timezone-aware UTC values into a plain numpy-compatible
-    # datetime64[ns] representation. The instant itself remains UTC.
-    converted = converted.dt.tz_convert(None)
-
-    return converted
-
-
-def BuildDayTimestampMask(
-    timestamps,
-    DAY,
-):
-    """
-    Keep only observations that actually belong to DAY.
-
-    Historical day folders sometimes contain rows from the next calendar day.
-    Those rows must not leak into this day's data, otherwise adjacent folders overlap
-    and a nominal 30-day window can contain observations from a 31st calendar day.
-    """
-
-    values = np.asarray(timestamps)
-    day_start = np.datetime64(
-        str(DAY),
-        "ns",
-    )
-    day_end = day_start + np.timedelta64(
-        1,
-        "D",
-    )
-
-    if np.issubdtype(
-        values.dtype,
-        np.datetime64,
-    ):
-        return (values >= day_start) & (values < day_end)
-
-    if np.issubdtype(
-        values.dtype,
-        np.number,
-    ):
-        unit = DetectTimestampUnit(values)
-        epoch = np.datetime64(
-            "1970-01-01T00:00:00",
-            "ns",
-        )
-        start_ns = int(
-            (day_start - epoch)
-            / np.timedelta64(
-                1,
-                "ns",
-            )
-        )
-        end_ns = int(
-            (day_end - epoch)
-            / np.timedelta64(
-                1,
-                "ns",
-            )
-        )
-        divisor = {
-            "s": 1_000_000_000,
-            "ms": 1_000_000,
-            "us": 1_000,
-            "ns": 1,
-        }[unit]
-        start_value = start_ns / divisor
-        end_value = end_ns / divisor
-        return (values >= start_value) & (values < end_value)
-
-    converted = pd.to_datetime(
-        values,
-        utc=True,
-        errors="coerce",
-    )
-    start_timestamp = pd.Timestamp(
-        str(DAY),
-        tz="UTC",
-    )
-
-    end_timestamp = start_timestamp + pd.Timedelta(days=1)
-    return np.asarray((converted >= start_timestamp) & (converted < end_timestamp))
+            # If they are standard date strings (e.g., "2026-03-03 12:00:00"), it parses them as standard datetime strings.
+            converted = pd.to_datetime(series, utc=True, errors="coerce")
+    # Strips any timezone information, returning a clean, timezone-naive series.
+    return converted.dt.tz_convert(None)
 
 
 def LoadWindowTrades(WINDOW_ID, return_timestamps=False):
-    start_date, end_date = ParseWindowID(WINDOW_ID)
+    """Load all of the trades from the given window frame."""
 
-    coins_trades = []
-    current_date = start_date
+    # Parsing the Window ID and getting the start and end dates.
+    if not WINDOW_ID.startswith("S") or "E" not in WINDOW_ID:
+        raise ValueError("WINDOW_ID must follow format SYYYY-MM-DDEYYYY-MM-DD.")
+    start_text, end_text = WINDOW_ID[1:].split("E", 1)
+    start_date = datetime.strptime(start_text, "%Y-%m-%d").date()
+    end_date = datetime.strptime(end_text, "%Y-%m-%d").date()
+    if start_date > end_date:
+        raise ValueError("Window start date cannot be after end date.")
 
+    coins_trades, current_date = [], start_date
     removed_out_of_day_rows = 0
-    loaded_rows_before_filter = 0
 
     while current_date <= end_date:
         day_folder = Path("HistoricalTrades") / str(current_date)
-
         if not day_folder.exists():
-            raise FileNotFoundError(
-                f"Historical data folder does not exist: {day_folder}"
-            )
+            raise FileNotFoundError(f"Missing folder: {day_folder}")
 
         parquet_files = sorted(day_folder.glob("*.parquet"))
-
         if not parquet_files:
-            raise FileNotFoundError(f"No parquet files found in: {day_folder}")
+            raise FileNotFoundError(f"No files in: {day_folder}")
 
         for file in parquet_files:
             coin_name = file.name.split("_")[0]
-
             if coin_name not in SYMBOLS_ID:
                 continue
 
-            table = pq.read_table(
-                file,
-                columns=[
-                    "timestamp",
-                    "price",
-                ],
-            )
+            # Getting the data from the .parquet files
+            database = pq.read_table(file, columns=["timestamp", "price"]).to_pandas()
 
-            database = table.to_pandas()
-
-            ################################
-            # NORMALIZE TIMESTAMP FORMAT   #
-            ################################
-
+            # Normalize the timestamps present in the databases.
             database["timestamp"] = NormalizeTimestampSeries(database["timestamp"])
 
-            database = database.dropna(
-                subset=[
-                    "timestamp",
-                    "price",
-                ],
-            )
+            # Drop everything except timestamp and price collumns.
+            database = database.dropna(subset=["timestamp", "price"])
 
-            database = database[np.isfinite(database["price"])].copy()
-
-            database = database[database["price"] > 0.0]
-
+            # Check that the price is positive and finite.
+            database = database[
+                np.isfinite(database["price"]) & (database["price"] > 0.0)
+            ].copy()
             if len(database) == 0:
                 continue
 
-            loaded_rows_before_filter += len(database)
-
-            ##########################################
-            # ENFORCE THE NOMINAL DAY OF THE FOLDER #
-            ##########################################
-
             day_mask = BuildDayTimestampMask(
-                database["timestamp"].to_numpy(copy=False),
-                current_date,
+                database["timestamp"].to_numpy(copy=False), current_date
             )
-
             removed_out_of_day_rows += int(len(database) - np.count_nonzero(day_mask))
 
+            # Keeping only the trades that correspond to their respective day folders.
             database = database.loc[day_mask].copy()
-
             if len(database) == 0:
                 continue
 
             database["coin_id"] = SYMBOLS_ID[coin_name]
-
-            coins_trades.append(
-                database[
-                    [
-                        "timestamp",
-                        "price",
-                        "coin_id",
-                    ]
-                ]
-            )
+            coins_trades.append(database[["timestamp", "price", "coin_id"]])
 
         current_date += timedelta(days=1)
 
     if not coins_trades:
-        raise RuntimeError(f"No recognized historical trades found for {WINDOW_ID}.")
+        raise RuntimeError(f"No trades found for {WINDOW_ID}.")
 
-    coins_trades = pd.concat(
-        coins_trades,
-        ignore_index=True,
-    )
-
-    # Deterministic ordering for equal timestamps.
-    coins_trades = coins_trades.sort_values(
-        [
-            "timestamp",
-            "coin_id",
-        ],
-        kind="mergesort",
-    )
-
+    # Generating the prices and coins np arrays we need for the analysis.
+    coins_trades = pd.concat(coins_trades, ignore_index=True)
+    coins_trades = coins_trades.sort_values(["timestamp", "coin_id"], kind="mergesort")
     prices = coins_trades["price"].to_numpy(dtype=np.float64)
-
     coins = coins_trades["coin_id"].to_numpy(dtype=np.int8)
 
     print(
-        f"LOADED ALL COIN DATA | "
-        f"Rows: {len(coins_trades):,} | "
-        f"Removed outside nominal day folders: "
-        f"{removed_out_of_day_rows:,}"
+        f"LOADED DATA | Rows: {len(coins_trades):,} | Removed out of day: {removed_out_of_day_rows:,}"
     )
-
     if return_timestamps:
-        timestamps = coins_trades["timestamp"].to_numpy(copy=True)
+        return coins_trades["timestamp"].to_numpy(copy=True), prices, coins
+    return prices, coins
 
-        return (
-            timestamps,
-            prices,
-            coins,
-        )
 
-    return (
-        prices,
-        coins,
-    )
+def GenerateMarketCrashValues(MINIMUM, MAXIMUM, MC_DIV):
+    """Generate the range of values for the given parameter (MIN_MC/MAX_MC)"""
+    if MC_DIV <= 0:
+        raise ValueError("MC_DIV must be greater than zero.")
+    if MINIMUM > MAXIMUM:
+        raise ValueError("Min MC cannot be greater than Max MC.")
+    first_value = ((int(MINIMUM) + MC_DIV - 1) // MC_DIV) * MC_DIV
+    return list(range(first_value, int(MAXIMUM) + 1, MC_DIV))
+
+
+def GenerateParameterValues(MINIMUM, MAXIMUM, STEP):
+    """Generate the range of values for the given parameter (SD/GD/GI)"""
+    if STEP <= 0:
+        raise ValueError("STEP must be greater than zero.")
+    if MINIMUM > MAXIMUM:
+        raise ValueError("Min parameter cannot be greater than Max.")
+
+    # Normalizing the values so that we get non-messy values (floating point math is messy).
+    tolerance = abs(STEP) * 1e-9
+    start_grid = int(np.ceil((MINIMUM - tolerance) / STEP))
+    end_grid = int(np.floor((MAXIMUM + tolerance) / STEP))
+    if start_grid > end_grid:
+        return []
+
+    # Getting the ammount of decimals to better round floating point values.
+    text = np.format_float_positional(float(STEP), trim="-")
+    if "." not in text:
+        decimals = 0
+    decimals = len(text.split(".", 1)[1])
+
+    return [
+        round(grid_value * STEP, decimals)
+        for grid_value in range(start_grid, end_grid + 1)
+    ]
 
 
 def InitializeData(
@@ -825,88 +691,35 @@ def InitializeData(
     MC_DIV,
     WINDOW_ID,
 ):
-    #######################################################
-    # INITIALIZE ALL POSSIBLE COMBINATIONS FOR PARAMETERS #
-    #######################################################
-
-    sudden_decrease_values = GenerateParameterValues(
-        SD_MIN,
-        SD_MAX,
-        STEP,
-    )
-    gradual_decrease_values = GenerateParameterValues(
-        GD_MIN,
-        GD_MAX,
-        STEP,
-    )
-    gradual_increase_values = GenerateParameterValues(
-        GI_MIN,
-        GI_MAX,
-        STEP,
-    )
-
+    sudden_decrease_values = GenerateParameterValues(SD_MIN, SD_MAX, STEP)
+    gradual_decrease_values = GenerateParameterValues(GD_MIN, GD_MAX, STEP)
+    gradual_increase_values = GenerateParameterValues(GI_MIN, GI_MAX, STEP)
     minimum_market_crash_values = GenerateMarketCrashValues(
-        MIN_MC_LOWER,
-        MIN_MC_UPPER,
-        MC_DIV,
+        MIN_MC_LOWER, MIN_MC_UPPER, MC_DIV
     )
     maximum_market_crash_values = GenerateMarketCrashValues(
-        MAX_MC_LOWER,
-        MAX_MC_UPPER,
-        MC_DIV,
+        MAX_MC_LOWER, MAX_MC_UPPER, MC_DIV
     )
 
-    market_crash_ranges = []
-    for MIN_MC in minimum_market_crash_values:
-        for MAX_MC in maximum_market_crash_values:
-            if MIN_MC <= MAX_MC:
-                market_crash_ranges.append(
-                    (
-                        MIN_MC,
-                        MAX_MC,
-                    )
-                )
+    market_crash_ranges = [
+        (m_min, m_max)
+        for m_min in minimum_market_crash_values
+        for m_max in maximum_market_crash_values
+        if m_min <= m_max
+    ]
 
-    possible_combinations = []
-    for sudden_decrease in sudden_decrease_values:
-        for gradual_decrease in gradual_decrease_values:
-            for gradual_increase in gradual_increase_values:
-                for MIN_MC, MAX_MC in market_crash_ranges:
-                    possible_combinations.append(
-                        (
-                            sudden_decrease,
-                            gradual_decrease,
-                            gradual_increase,
-                            MIN_MC,
-                            MAX_MC,
-                        )
-                    )
-
+    possible_combinations = [
+        (sd, gd, gi, m_min, m_max)
+        for sd in sudden_decrease_values
+        for gd in gradual_decrease_values
+        for gi in gradual_increase_values
+        for m_min, m_max in market_crash_ranges
+    ]
     if not possible_combinations:
-        raise ValueError(
-            "No valid parameter combinations were generated for the supplied bounds."
-        )
-
-    ##################################################
-    # INITIALIZE ALL COIN DATA FOR UPCOMING ANALYSIS #
-    ##################################################
+        raise ValueError("No valid combinations generated.")
 
     prices, coins = LoadWindowTrades(WINDOW_ID)
-
-    if len(prices) == 0:
-        raise RuntimeError(f"No historical prices were loaded for {WINDOW_ID}.")
-
-    print(
-        f"TOTAL POSSIBLE COMBINATIONS: {len(possible_combinations):,}\n"
-        f"TOTAL TRADES: {len(prices):,}\n"
-        f"NEEDED RENDITIONS: {len(possible_combinations) / 25:,.2f}\n"
-    )
-
     return possible_combinations, prices, coins
-
-
-def WorkerWrapper(args):
-    return AnalyzeHistoricalTrades(*args)
 
 
 def AnalyzeWindow(
@@ -920,191 +733,98 @@ def AnalyzeWindow(
     analysis_root="AnalysisResults",
 ):
     start = perf_counter()
-
     output_folder = Path(analysis_root) / FOLDER
-    output_folder.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
+    output_folder.mkdir(parents=True, exist_ok=True)
     output_path = output_folder / f"{PHASE}{BATCH}.parquet"
 
     if output_path.exists():
         print(f"Skipping existing analysis: {output_path}")
         return
 
-    (
-        SD_MIN,
-        GD_MIN,
-        GI_MIN,
-        SD_MAX,
-        GD_MAX,
-        GI_MAX,
-        MIN_MC_LOWER,
-        MIN_MC_UPPER,
-        MAX_MC_LOWER,
-        MAX_MC_UPPER,
-    ) = PARAMETERS
-
     possible_combinations, prices, coins = InitializeData(
-        SD_MIN,
-        GD_MIN,
-        GI_MIN,
-        SD_MAX,
-        GD_MAX,
-        GI_MAX,
-        MIN_MC_LOWER,
-        MIN_MC_UPPER,
-        MAX_MC_LOWER,
-        MAX_MC_UPPER,
-        STEP,
-        MC_DIV,
-        FOLDER,
+        *PARAMETERS, STEP, MC_DIV, FOLDER
     )
-
-    price_shm = None
-    coin_shm = None
+    price_shm, coin_shm = None, None
 
     try:
-        price_shm = shared_memory.SharedMemory(
-            create=True,
-            size=prices.nbytes,
-        )
-        coin_shm = shared_memory.SharedMemory(
-            create=True,
-            size=coins.nbytes,
-        )
+        price_shm = shared_memory.SharedMemory(create=True, size=prices.nbytes)
+        coin_shm = shared_memory.SharedMemory(create=True, size=coins.nbytes)
 
-        # Putting all the trades in shared memory.
         shared_prices = np.ndarray(
-            prices.shape,
-            dtype=prices.dtype,
-            buffer=price_shm.buf,
+            prices.shape, dtype=prices.dtype, buffer=price_shm.buf
         )
-        shared_coins = np.ndarray(
-            coins.shape,
-            dtype=coins.dtype,
-            buffer=coin_shm.buf,
-        )
-
+        shared_coins = np.ndarray(coins.shape, dtype=coins.dtype, buffer=coin_shm.buf)
         shared_prices[:] = prices
         shared_coins[:] = coins
 
-        SHARED_NAMES = [
-            price_shm.name,
-            coin_shm.name,
-        ]
-        SHARED_SHAPES = [
-            shared_prices.shape,
-            shared_coins.shape,
-        ]
-        SHARED_DTYPES = [
-            shared_prices.dtype,
-            shared_coins.dtype,
-        ]
+        SHARED_NAMES = [price_shm.name, coin_shm.name]
+        SHARED_SHAPES = [shared_prices.shape, shared_coins.shape]
+        SHARED_DTYPES = [shared_prices.dtype, shared_coins.dtype]
 
         CPU_COUNT = os.cpu_count() or 1
         Total = len(possible_combinations)
-        PROCESSES = min(
-            max(1, CPU_COUNT - 2),
-            MAX_PROCESSES,
-            Total,
-        )
+        PROCESSES = min(max(1, CPU_COUNT - 2), MAX_PROCESSES, Total)
 
         print(f"Spawned {PROCESSES} processes")
-
         UPDATE_INTERVAL = max(1, Total // 100)
         POOL_START = perf_counter()
 
-        top_results = []
-        tie_breaker = 0
+        top_results, tie_breaker = [], 0
 
         with Pool(
             processes=PROCESSES,
             initializer=InitializeWorker,
-            initargs=(
-                SHARED_NAMES,
-                SHARED_SHAPES,
-                SHARED_DTYPES,
-            ),
+            initargs=(SHARED_NAMES, SHARED_SHAPES, SHARED_DTYPES),
         ) as pool:
             for i, Result in enumerate(
                 pool.imap_unordered(
-                    WorkerWrapper,
-                    possible_combinations,
-                    chunksize=POOL_CHUNKSIZE,
+                    WorkerWrapper, possible_combinations, chunksize=POOL_CHUNKSIZE
                 ),
                 start=1,
             ):
-                if Result is not None and Result["Average_Profit"] > 0.0:
-                    Result["Window_ID"] = FOLDER
-                    Result["Phase"] = PHASE
-                    Result["Batch_ID"] = int(BATCH)
-
+                if Result is not None:
+                    Result.update(
+                        {"Window_ID": FOLDER, "Phase": PHASE, "Batch_ID": int(BATCH)}
+                    )
                     profit = Result["Average_Profit"]
                     tie_breaker += 1
-
-                    item = (
-                        profit,
-                        tie_breaker,
-                        Result,
-                    )
+                    item = (profit, tie_breaker, Result)
 
                     if len(top_results) < TOP_N:
-                        heapq.heappush(
-                            top_results,
-                            item,
-                        )
+                        heapq.heappush(top_results, item)
                     elif profit > top_results[0][0]:
-                        heapq.heapreplace(
-                            top_results,
-                            item,
-                        )
+                        heapq.heapreplace(top_results, item)
 
                 if i % UPDATE_INTERVAL == 0 or i == Total:
                     elapsed = perf_counter() - POOL_START
-
                     speed = i / elapsed if elapsed > 0 else 0.0
-                    remaining = (Total - i) / speed if speed > 0 else 0.0
-
                     print(
-                        f"{i:,}/{Total:,} "
-                        f"({i / Total * 100:.2f}%) | "
-                        f"{speed:.2f} combinations/sec | "
-                        f"ETA: {remaining / 60:.1f} min"
+                        f"{i:,}/{Total:,} ({i/Total*100:.2f}%) | {speed:.2f} comb/sec"
                     )
 
-        results = [result for profit, tie_breaker, result in top_results]
-        results.sort(
+        results = sorted(
+            [r for p, t, r in top_results],
             key=lambda x: x["Average_Profit"],
             reverse=True,
         )
-
-        if results:
-            df = pd.DataFrame(results)
-            df = df[RESULT_COLUMNS]
-        else:
-            df = pd.DataFrame(columns=RESULT_COLUMNS)
-
-        Database_Results = pa.Table.from_pandas(
-            df,
-            preserve_index=False,
+        df = (
+            pd.DataFrame(results)[RESULT_COLUMNS]
+            if results
+            else pd.DataFrame(columns=RESULT_COLUMNS)
         )
         pq.write_table(
-            Database_Results,
+            pa.Table.from_pandas(df, preserve_index=False),
             output_path,
             compression="zstd",
         )
 
-        end = perf_counter()
         print(f"Saved {len(df):,} winning strategies to: {output_path}")
-        print(f"Finished Analysis in: {end - start:.2f} seconds")
+        print(f"Finished Analysis in: {perf_counter() - start:.2f} seconds")
 
     finally:
-        if price_shm is not None:
+        if price_shm:
             price_shm.close()
             price_shm.unlink()
-
-        if coin_shm is not None:
+        if coin_shm:
             coin_shm.close()
             coin_shm.unlink()

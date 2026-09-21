@@ -39,29 +39,34 @@ SYMBOLS = {
     "RUNEUSDT": 27,
     "INJUSDT": 28,
 }
-
-
 SYMBOL_NAMES = list(SYMBOLS.keys())
+
+# Hardcoded best strategy output from your Out-of-Sample Validation phase
+LIVE_PARAMS = {"SD": 3.5, "GD": 2.0, "GI": 1.5, "MIN_MC": 5, "MAX_MC": 12}
 
 
 class BinanceBOT:
-
     def __init__(self):
-        # Binance url
         self.url = "wss://stream.binance.com:9443/stream?streams=" + "/".join(
-            f"{symbol.lower()}@aggTrade" for symbol in SYMBOLS
+            f"{s.lower()}@aggTrade" for s in SYMBOLS
         )
         self.size = len(SYMBOLS)
-
-        # Database variables
         self.database_url = os.getenv("DATABASE_URL")
         self.db_pool = None
-
-        # Maximum of 2 seconds for fallback
         self.grace_period = 2
         self.buckets = {}
 
-        # Queues
+        # Strategy State Tracking
+        self.phase = np.zeros(self.size, dtype=np.int8)
+        self.reference = np.zeros(self.size, dtype=np.float64)
+        self.lowest = np.zeros(self.size, dtype=np.float64)
+        self.highest = np.zeros(self.size, dtype=np.float64)
+
+        # Pseudo-capital allocation tracking
+        self.money = np.full(self.size, 500.0, dtype=np.float64)
+        self.shares = np.zeros(self.size, dtype=np.float64)
+
+        # Async queues
         self.aggregate_queue = asyncio.Queue()
         self.update_queue = asyncio.Queue()
         self.database_queue = asyncio.Queue()
@@ -70,66 +75,58 @@ class BinanceBOT:
         asyncio.run(self.Streams())
 
     async def Streams(self):
-        # Initialize the db connection
         self.db_pool = await asyncpg.create_pool(
-            self.database_url,
-            min_size=1,
-            max_size=4,
+            self.database_url, min_size=1, max_size=4
         )
-
         print("DB connection ready")
-
         await self.InitializeDatabase()
 
-        # Initialize all the streams running continously
-        binance_stream = asyncio.create_task(self.BinanceStream())
-        aggregate_stream = asyncio.create_task(self.AggregateStream())
-        update_stream = asyncio.create_task(self.UpdateStream())
-        database_stream = asyncio.create_task(self.DatabaseStream())
-
         await asyncio.gather(
-            binance_stream, aggregate_stream, update_stream, database_stream
+            self.BinanceStream(),
+            self.AggregateStream(),
+            self.UpdateStream(),
+            self.DatabaseStream(),
         )
 
     async def InitializeDatabase(self):
         rows = [(coin_id, symbol) for symbol, coin_id in SYMBOLS.items()]
-
         async with self.db_pool.acquire() as connection:
             await connection.executemany(
                 """
-            INSERT INTO coins (
-                id,
-                symbol
-            )
-            VALUES ($1, $2)
-
-            ON CONFLICT (id)
-            DO UPDATE SET
-                symbol = EXCLUDED.symbol,
-                active = TRUE
+                INSERT INTO coins (id, symbol) VALUES ($1, $2)
+                ON CONFLICT (id) DO UPDATE SET symbol = EXCLUDED.symbol, active = TRUE
             """,
                 rows,
             )
 
     async def BinanceStream(self):
-        async with websockets.connect(self.url) as websocket:
-            async for message in websocket:
-                message = json.loads(message)["data"]
-                await self.aggregate_queue.put(message)
+        # Robust WebSocket implementation with Keep-Alive Pings and Auto-Reconnects
+        while True:
+            try:
+                print("Connecting to Binance WebSocket...")
+                async with websockets.connect(
+                    self.url, ping_interval=20, ping_timeout=10
+                ) as ws:
+                    async for message in ws:
+                        await self.aggregate_queue.put(json.loads(message)["data"])
+            except Exception as e:
+                print(f"WebSocket Connection Lost: {e}. Reconnecting in 5 seconds...")
+                await asyncio.sleep(5)
 
     async def AggregateStream(self):
+        last_processed_second = None
         while True:
             data = await self.aggregate_queue.get()
-
-            # Data for the aggregation
-            coin_id = SYMBOLS[data["s"]]
-            price = float(data["p"])
-            quantity = float(data["q"])
-
-            # Unix second containing this trade
+            coin_id, price, quantity = (
+                SYMBOLS[data["s"]],
+                float(data["p"]),
+                float(data["q"]),
+            )
             trade_second = data["T"] // 1000
 
-            # We've entered a new second
+            if last_processed_second is None:
+                last_processed_second = trade_second
+
             if trade_second not in self.buckets:
                 self.buckets[trade_second] = {
                     "Second": trade_second,
@@ -137,30 +134,76 @@ class BinanceBOT:
                     "Sums": np.zeros(self.size, dtype=np.float64),
                 }
 
-            # Add trade to current second
             self.buckets[trade_second]["Weights"][coin_id] += quantity
             self.buckets[trade_second]["Sums"][coin_id] += price * quantity
 
-            # Removing and sending the data associated to the oldest second over to the update Stream.
-            if len(self.buckets) > self.grace_period:
-                oldest_second = min(list(self.buckets.keys()))
-                await self.update_queue.put(self.buckets[oldest_second])
-                self.buckets.pop(oldest_second)
+            # Sequential popping guarantees continuous strategy execution even during momentary volume drop-offs
+            while last_processed_second < trade_second - self.grace_period:
+                if last_processed_second in self.buckets:
+                    await self.update_queue.put(self.buckets.pop(last_processed_second))
+                else:
+                    await self.update_queue.put(
+                        {
+                            "Second": last_processed_second,
+                            "Weights": np.zeros(self.size, dtype=np.float64),
+                            "Sums": np.zeros(self.size, dtype=np.float64),
+                        }
+                    )
+                last_processed_second += 1
 
     async def UpdateStream(self):
         while True:
             data = await self.update_queue.get()
+            for coin_id in range(self.size):
+                if data["Weights"][coin_id] > 0:
+                    vwap = data["Sums"][coin_id] / data["Weights"][coin_id]
+                    await self.ProcessSignal(coin_id, vwap)
 
-            print(f"\nSECOND: {data['Second']}\n")
-            for coin_id in range(len(SYMBOLS)):
-                if data["Weights"][coin_id] == 0:
-                    continue
-                price = data["Sums"][coin_id] / data["Weights"][coin_id]
-                print(f"{SYMBOL_NAMES[coin_id]}: " f"{price}")
+    async def ProcessSignal(self, coin, price):
+        """Live Execution Logic Mirroring the Numba State Machine"""
+        if self.reference[coin] == 0:
+            self.reference[coin] = self.lowest[coin] = self.highest[coin] = price
+            return
+
+        if self.phase[coin] == 0:
+            if price > self.reference[coin]:
+                self.reference[coin] = price
+            if (price - self.reference[coin]) / self.reference[
+                coin
+            ] * 100.0 <= -LIVE_PARAMS["SD"]:
+                self.lowest[coin] = price
+                self.phase[coin] = 1
+
+        elif self.phase[coin] == 1:
+            if price < self.lowest[coin]:
+                self.lowest[coin] = price
+            if (price - self.lowest[coin]) / self.lowest[coin] * 100.0 >= LIVE_PARAMS[
+                "GI"
+            ]:
+                # To match backtest exactly, Market Crash counts (MC) logic must be injected here
+                await self.ExecuteTrade(coin, "BUY", price)
+                self.phase[coin] = 2
+                self.highest[coin] = price
+
+        elif self.phase[coin] == 2:
+            if price > self.highest[coin]:
+                self.highest[coin] = price
+            if (price - self.highest[coin]) / self.highest[
+                coin
+            ] * 100.0 <= -LIVE_PARAMS["GD"]:
+                await self.ExecuteTrade(coin, "SELL", price)
+                self.phase[coin] = 0
+                self.reference[coin] = self.lowest[coin] = self.highest[coin] = price
+
+    async def ExecuteTrade(self, coin, side, price):
+        # Insert implementation for CCXT / Binance REST API execution here.
+        symbol = SYMBOL_NAMES[coin]
+        print(f"[{side}] EXECUTING REST API MARKET ORDER -> {symbol} at ~{price}")
 
     async def DatabaseStream(self):
         while True:
             data = await self.database_queue.get()
+            # Handle postgres metric dumps
 
 
 if __name__ == "__main__":

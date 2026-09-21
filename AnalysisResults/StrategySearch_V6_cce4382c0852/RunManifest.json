@@ -1,0 +1,43 @@
+{
+    "Initial_Region": {
+        "GD_Max": 10.0,
+        "GD_Min": 0.0,
+        "GI_Max": 10.0,
+        "GI_Min": 0.0,
+        "MAX_MC_Max": 30,
+        "MAX_MC_Min": 5,
+        "MIN_MC_Max": 25,
+        "MIN_MC_Min": 0,
+        "Region": 0,
+        "SD_Max": 10.0,
+        "SD_Min": 0.0
+    },
+    "Latest_Window_End": "2026-03-03",
+    "Overlap": 0,
+    "Phases": {
+        "Coarse": {
+            "MC_Div": 5,
+            "P_Step": 0.5,
+            "TOP_N": 999999999999999,
+            "Top_Regions": 15
+        },
+        "Detailed": {
+            "MC_Div": 3,
+            "P_Step": 0.1,
+            "TOP_N": 999999999999999,
+            "Top_Regions": 10
+        },
+        "Fine": {
+            "MC_Div": 1,
+            "P_Step": 0.05,
+            "TOP_N": 999999999999999,
+            "Top_Regions": 10
+        }
+    },
+    "Pipeline_Version": "6",
+    "Window_IDs": [
+        "S2025-09-02E2026-03-03"
+    ],
+    "Window_Span": 183,
+    "Windows": 1
+}
