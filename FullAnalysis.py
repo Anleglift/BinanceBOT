@@ -8,7 +8,7 @@ import shutil
 import json
 import math
 
-PIPELINE_VERSION = "6"
+PIPELINE_VERSION = "7"
 DEFAULT_LATEST_WINDOW_END = "2026-03-03"
 DEFAULT_ANALYSIS_ROOT = "AnalysisResults"
 
@@ -45,19 +45,164 @@ PHASES = {
 # This is the complete parameter space scanned during the Coarse phase.
 #####################################################################################################
 
-INITIAL_REGION = {
-    "Region": 0,
-    "SD_Min": 0.0,
-    "SD_Max": 10.0,
-    "GD_Min": 0.0,
-    "GD_Max": 10.0,
-    "GI_Min": 0.0,
-    "GI_Max": 10.0,
-    "MIN_MC_Min": 0,
-    "MIN_MC_Max": 25,
-    "MAX_MC_Min": 5,
-    "MAX_MC_Max": 30,
-}
+INITIAL_REGIONS = [
+    {
+        "Region": 0,
+        "SD_Min": 0.0,
+        "SD_Max": 4.5,
+        "GD_Min": 0.0,
+        "GD_Max": 4.5,
+        "GI_Min": 0.0,
+        "GI_Max": 4.5,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 1,
+        "SD_Min": 5.0,
+        "SD_Max": 10.0,
+        "GD_Min": 0.0,
+        "GD_Max": 4.5,
+        "GI_Min": 0.0,
+        "GI_Max": 4.5,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 2,
+        "SD_Min": 0.0,
+        "SD_Max": 4.5,
+        "GD_Min": 5.0,
+        "GD_Max": 10.0,
+        "GI_Min": 0.0,
+        "GI_Max": 4.5,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 3,
+        "SD_Min": 5.0,
+        "SD_Max": 10.0,
+        "GD_Min": 5.0,
+        "GD_Max": 10.0,
+        "GI_Min": 0.0,
+        "GI_Max": 4.5,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 4,
+        "SD_Min": 0.0,
+        "SD_Max": 4.5,
+        "GD_Min": 0.0,
+        "GD_Max": 4.5,
+        "GI_Min": 5.0,
+        "GI_Max": 9.5,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 5,
+        "SD_Min": 5.0,
+        "SD_Max": 10.0,
+        "GD_Min": 0.0,
+        "GD_Max": 4.5,
+        "GI_Min": 5.0,
+        "GI_Max": 9.5,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 6,
+        "SD_Min": 0.0,
+        "SD_Max": 4.5,
+        "GD_Min": 5.0,
+        "GD_Max": 10.0,
+        "GI_Min": 5.0,
+        "GI_Max": 9.5,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 7,
+        "SD_Min": 5.0,
+        "SD_Max": 10.0,
+        "GD_Min": 5.0,
+        "GD_Max": 10.0,
+        "GI_Min": 5.0,
+        "GI_Max": 9.5,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 8,
+        "SD_Min": 0.0,
+        "SD_Max": 4.5,
+        "GD_Min": 0.0,
+        "GD_Max": 4.5,
+        "GI_Min": 10.0,
+        "GI_Max": 15.0,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 9,
+        "SD_Min": 5.0,
+        "SD_Max": 10.0,
+        "GD_Min": 0.0,
+        "GD_Max": 4.5,
+        "GI_Min": 10.0,
+        "GI_Max": 15.0,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 10,
+        "SD_Min": 0.0,
+        "SD_Max": 4.5,
+        "GD_Min": 5.0,
+        "GD_Max": 10.0,
+        "GI_Min": 10.0,
+        "GI_Max": 15.0,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+    {
+        "Region": 11,
+        "SD_Min": 5.0,
+        "SD_Max": 10.0,
+        "GD_Min": 5.0,
+        "GD_Max": 10.0,
+        "GI_Min": 10.0,
+        "GI_Max": 15.0,
+        "MIN_MC_Min": 0,
+        "MIN_MC_Max": 29,
+        "MAX_MC_Min": 5,
+        "MAX_MC_Max": 29,
+    },
+]
 
 
 def GridBoxToRegion(
@@ -476,7 +621,7 @@ def StartFullAnalysis(
         "Latest_Window_End": str(latest_window_end),
         "Window_IDs": list(window_ids),
         "Phases": PHASES,
-        "Initial_Region": INITIAL_REGION,
+        "Initial_Region": INITIAL_REGIONS,
     }
 
     # Generates a deterministic Run_ID. (StrategySearch_ + Pipeline Version + encoding)
@@ -515,7 +660,7 @@ def StartFullAnalysis(
         )
 
     # Coarse Search Region
-    regions = [INITIAL_REGION.copy()]
+    regions = [region.copy() for region in INITIAL_REGIONS]
 
     for Phase, phase_config in PHASES.items():
         print()

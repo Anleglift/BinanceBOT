@@ -46,5 +46,5 @@ def CalculateTotalCombinations(phase):
 
 if __name__ == "__main__":
     CalculateTotalCombinations(
-        "Detailed",
+        "Coarse",
     )
