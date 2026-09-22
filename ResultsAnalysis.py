@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from itertools import product
 import pyarrow.parquet as pq
 from pathlib import Path
@@ -399,13 +400,21 @@ def FindPromisingRegions5D(strategies, Phase, top_n=10):
     return regions.head(top_n).copy() if len(regions) > 0 else pd.DataFrame()
 
 
-def ScoreStrategies(grouped):
+def ScoreStrategies(grouped, min_trades_per_day=1.5, days_in_window=180):
     """Score strategies based on the product of Sharpe Ratio, Calmar Ration and Evidence."""
 
     grouped = grouped.copy()
 
-    # Get rid of strategies that have less than 3 average trades.
-    valid_trades = grouped["Mean_Trade_Count"] > 3
+    # Get rid of strategies that have less than an set ammount of average trades.
+    min_required_trades = min_trades_per_day * days_in_window
+    valid_trades = grouped["Mean_Trade_Count"] > min_required_trades
+
+    print(
+        len([x for x in valid_trades if x]),
+        min_required_trades,
+        min_trades_per_day,
+        days_in_window,
+    )
 
     grouped["Evidence"] = np.sqrt(grouped["Winner_Rate"].clip(0.0, 1.0))
     grouped["Strategy_Score"] = (
@@ -470,7 +479,7 @@ def LoadPhaseResults(Phase, analysis_root="AnalysisResults", window_ids=None):
     allowed_windows = {str(window) for window in window_ids} if window_ids else None
 
     # Getting all of the data from adequate .parquet files.
-    all_results, tested_windows = [], set()
+    all_results, tested_windows, days_in_window = [], set(), 0
     for path in analysis_root.rglob("*.parquet"):
         if not phase_pattern.match(path.name):
             continue
@@ -478,6 +487,11 @@ def LoadPhaseResults(Phase, analysis_root="AnalysisResults", window_ids=None):
         window_id = path.parent.name
         if allowed_windows and window_id not in allowed_windows:
             continue
+
+        start_date = datetime.strptime(window_id[1:11], "%Y-%m-%d")
+        end_date = datetime.strptime(window_id[12:22], "%Y-%m-%d")
+
+        days_in_window = (end_date - start_date).days + 1
 
         tested_windows.add(window_id)
         data = pq.read_table(path).to_pandas()
@@ -488,7 +502,7 @@ def LoadPhaseResults(Phase, analysis_root="AnalysisResults", window_ids=None):
 
     if not all_results:
         raise ValueError(f"No {Phase} result files found.")
-    return pd.concat(all_results, ignore_index=True), tested_windows, len(all_results)
+    return pd.concat(all_results, ignore_index=True), tested_windows, days_in_window
 
 
 def ResultBias(
@@ -498,7 +512,7 @@ def ResultBias(
     window_ids=None,
     region_padding_cells=REGION_PADDING_CELLS,
 ):
-    df, tested_windows, file_count = LoadPhaseResults(
+    df, tested_windows, days_count = LoadPhaseResults(
         Phase=Phase, analysis_root=analysis_root, window_ids=window_ids
     )
 
@@ -519,7 +533,11 @@ def ResultBias(
     df = DeduplicateWindowStrategies(df, Phase)
 
     # Score and store strategies.
-    grouped = ScoreStrategies(GroupStrategies(df, len(tested_windows)))
+    grouped = ScoreStrategies(
+        GroupStrategies(df, len(tested_windows)),
+        min_trades_per_day=1.5,
+        days_in_window=days_count,
+    )
     grouped = grouped.sort_values(
         "Strategy_Score", ascending=False, kind="mergesort"
     ).reset_index(drop=True)
@@ -542,3 +560,7 @@ def ResultBias(
         .rename(columns=rename_map)
         .to_dict("records")
     )
+
+
+if __name__ == "__main__":
+    ResultBias("Detailed", 100)

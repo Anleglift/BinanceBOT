@@ -6,84 +6,92 @@ import pandas as pd
 import numpy as np
 
 from HistoricalAnalysis import (
+    AnalyzeTrades as SearchAnalyzeTrades,
+    CalculateMarkedPortfolio,
+    InitializeTradeState,
+    DetectTimestampUnit,
+    LoadWindowTrades,
+    SLIPPAGE_RATES,
+    ProcessTrades,
+    INITIAL_MONEY,
     SYMBOLS_ID,
     SIZE,
-    INITIAL_MONEY,
-    LoadWindowTrades,
-    InitializeTradeState,
-    ProcessTrades,
-    CalculateMarkedPortfolio,
-    AnalyzeTrades as SearchAnalyzeTrades,
-    SLIPPAGE_RATES,
 )
 
+# Map internal coin IDs back to their human-readable symbols
 ID_SYMBOLS = {coin_id: symbol for symbol, coin_id in SYMBOLS_ID.items()}
 
-
-def DetectTimestampUnit(timestamps):
-    timestamps = np.asarray(timestamps)
-    if not np.issubdtype(timestamps.dtype, np.number):
-        return None
-    finite = timestamps[np.isfinite(timestamps)]
-    magnitude = float(np.median(np.abs(finite[: min(len(finite), 100000)])))
-    if magnitude >= 1e17:
-        return "ns"
-    if magnitude >= 1e14:
-        return "us"
-    if magnitude >= 1e11:
-        return "ms"
-    return "s"
+# Global configuration variables for the validation run
+REGIONS_FILE = Path("TempFiles/Detailed_PromisingRegions5D.parquet")
+START_DATE, END_DATE = "2026-03-04", "2026-06-04"
+REPRESENTATIVE = "CENTER"
+VERIFY_FIRST_REGION, SAVE_COIN_HISTORY = True, True
 
 
-def DateToTimestampValue(Date, timestamps):
-    timestamps = np.asarray(timestamps)
-    boundary = np.datetime64(str(Date), "ns")
-    if np.issubdtype(timestamps.dtype, np.datetime64):
-        return boundary
-    if np.issubdtype(timestamps.dtype, np.number):
-        epoch = np.datetime64("1970-01-01T00:00:00", "ns")
-        nanoseconds = int((boundary - epoch) / np.timedelta64(1, "ns"))
-        divisor = {"s": 1_000_000_000, "ms": 1_000_000, "us": 1_000, "ns": 1}[
-            DetectTimestampUnit(timestamps)
-        ]
-        return nanoseconds / divisor
-    return str(Date)
+def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS):
+    """Compares the validation state against the HistoricalAnalysis search engine to ensure consistency."""
+    SD, GD, GI, MIN_MC, MAX_MC = PARAMETERS
 
-
-def BuildChronologicalChunks(timestamps, START_DATE, END_DATE):
-    start_date, end_date = (
-        datetime.strptime(START_DATE, "%Y-%m-%d").date(),
-        datetime.strptime(END_DATE, "%Y-%m-%d").date(),
+    # Run the core search engine simulation to get the baseline results
+    search_final_money, search_change_count, search_phase, search_initialized, _, _ = (
+        SearchAnalyzeTrades(
+            prices, coins, float(SD), float(GD), float(GI), int(MIN_MC), int(MAX_MC)
+        )
     )
-    chunks, current_date = [], start_date
 
-    while current_date <= end_date:
-        next_date = current_date + timedelta(days=1)
-        start_index = int(
-            np.searchsorted(
-                timestamps, DateToTimestampValue(current_date, timestamps), side="left"
+    # Calculate the portfolio value from the current validation state
+    validation_final_money = CalculateMarkedPortfolio(state)
+
+    # Check if the financial outcomes are effectively identical (accounting for floating point errors)
+    same_money = np.allclose(
+        validation_final_money,
+        search_final_money,
+        rtol=1e-12,
+        atol=1e-10,
+        equal_nan=True,
+    )
+
+    # Ensure all tracking arrays (money, trades, phases, initialization) match perfectly
+    passed = (
+        same_money
+        and np.array_equal(state["change_count"], search_change_count)
+        and np.array_equal(state["phase"], search_phase)
+        and np.array_equal(state["initialized"], search_initialized)
+    )
+
+    # Raise an error if the validation logic deviates from the search engine
+    if not passed:
+        raise RuntimeError(
+            "Validation does not reproduce the HistoricalAnalysis search engine."
+        )
+
+    # Calculate and return the average percentage profit across initialized coins
+    search_profit = (
+        float(
+            np.mean(
+                (search_final_money[search_initialized] - INITIAL_MONEY)
+                / INITIAL_MONEY
+                * 100.0
             )
         )
-        end_index = int(
-            np.searchsorted(
-                timestamps, DateToTimestampValue(next_date, timestamps), side="left"
-            )
-        )
-        if end_index > start_index:
-            chunks.append((start_index, end_index, np.datetime64(current_date, "D")))
-        current_date = next_date
-    return chunks
+        if np.any(search_initialized)
+        else 0.0
+    )
+    return search_profit
 
 
 def BuildSnapshot(state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter):
+    """Extracts summary metrics and individual coin states for a specific date."""
     final_money = CalculateMarkedPortfolio(state)
     initialized = state["initialized"]
     phase = state["phase"]
 
+    # Calculate active market participation metrics
     active_coin_count = int(np.sum(initialized))
     open_position_count = int(np.sum((phase == 2) & initialized))
     total_trade_count = int(np.sum(state["change_count"][initialized]))
 
+    # Compute portfolio performance if we have active coins
     if active_coin_count > 0:
         total_portfolio = float(np.sum(final_money[initialized]))
         starting_capital = float(INITIAL_MONEY * active_coin_count)
@@ -98,11 +106,13 @@ def BuildSnapshot(state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter):
 
     max_drawdown = float(state["portfolio_metrics"][2] * 100.0)
 
+    # Calculate the Sharpe ratio based on trade metrics
     n = state["trade_metrics"][0]
     mean_ret = state["trade_metrics"][1]
     variance = state["trade_metrics"][2] / (n - 1) if n > 1 else 0.0
     sharpe = float(mean_ret / np.sqrt(variance)) if variance > 0 else 0.0
 
+    # Package the aggregated metrics into a summary dictionary
     summary = {
         "Date": str(Date),
         "SD": float(SD),
@@ -120,6 +130,7 @@ def BuildSnapshot(state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter):
         "Market_Crash_Count": int(crashing_counter),
     }
 
+    # Generate row data for each active coin for this specific date
     coin_rows = []
     for coin_id in range(SIZE):
         if not initialized[coin_id]:
@@ -138,82 +149,13 @@ def BuildSnapshot(state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter):
     return summary, coin_rows
 
 
-def CalculateMaximumDrawdown(summaries):
-    if not summaries:
-        return 0.0
-    portfolios = np.asarray(
-        [row["Total_Portfolio"] for row in summaries], dtype=np.float64
-    )
-    running_high = np.maximum.accumulate(portfolios)
-    valid = running_high > 0.0
-    drawdowns = np.zeros_like(portfolios)
-    drawdowns[valid] = (portfolios[valid] / running_high[valid] - 1.0) * 100.0
-    return float(np.min(drawdowns))
-
-
-def PrepareValidationWindow(START_DATE, END_DATE):
-    WINDOW_ID = f"S{START_DATE}E{END_DATE}"
-    timestamps, prices, coins = LoadWindowTrades(WINDOW_ID, return_timestamps=True)
-    chunks = BuildChronologicalChunks(timestamps, START_DATE, END_DATE)
-    if len(chunks) == 0:
-        raise RuntimeError(f"No historical observations were loaded for {WINDOW_ID}.")
-    return {
-        "Window_ID": WINDOW_ID,
-        "START_DATE": START_DATE,
-        "END_DATE": END_DATE,
-        "timestamps": timestamps,
-        "prices": prices,
-        "coins": coins,
-        "chunks": chunks,
-    }
-
-
-def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS):
-    SD, GD, GI, MIN_MC, MAX_MC = PARAMETERS
-    search_final_money, search_change_count, search_phase, search_initialized, _, _ = (
-        SearchAnalyzeTrades(
-            prices, coins, float(SD), float(GD), float(GI), int(MIN_MC), int(MAX_MC)
-        )
-    )
-    validation_final_money = CalculateMarkedPortfolio(state)
-
-    same_money = np.allclose(
-        validation_final_money,
-        search_final_money,
-        rtol=1e-12,
-        atol=1e-10,
-        equal_nan=True,
-    )
-    passed = (
-        same_money
-        and np.array_equal(state["change_count"], search_change_count)
-        and np.array_equal(state["phase"], search_phase)
-        and np.array_equal(state["initialized"], search_initialized)
-    )
-
-    if not passed:
-        raise RuntimeError(
-            "Validation does not reproduce the HistoricalAnalysis search engine."
-        )
-    search_profit = (
-        float(
-            np.mean(
-                (search_final_money[search_initialized] - INITIAL_MONEY)
-                / INITIAL_MONEY
-                * 100.0
-            )
-        )
-        if np.any(search_initialized)
-        else 0.0
-    )
-    return search_profit
-
-
 def AnalyzePreparedWindow(
     PARAMETERS, prepared, VERIFY_PARITY=False, SAVE_COIN_HISTORY=True
 ):
-    start = perf_counter()
+    """Runs the trade simulation over a prepared time window and saves the performance results."""
     SD, GD, GI, MIN_MC, MAX_MC = PARAMETERS
+
+    # Unpack the pre-loaded data and chunk boundaries
     prices, coins, chunks, WINDOW_ID, START_DATE, END_DATE = (
         prepared["prices"],
         prepared["coins"],
@@ -227,6 +169,7 @@ def AnalyzePreparedWindow(
     crashing_counter = 0
     daily_summaries, daily_coin_rows = [], []
 
+    # Process trades chronologically, chunk by chunk (day by day)
     for i, (chunk_start, chunk_end, Date) in enumerate(chunks, start=1):
         crashing_counter = ProcessTrades(
             prices[chunk_start:chunk_end],
@@ -256,6 +199,7 @@ def AnalyzePreparedWindow(
             state["trade_metrics"],
         )
 
+        # Build a daily snapshot of our portfolio and coin states
         summary, coin_rows = BuildSnapshot(
             state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter
         )
@@ -263,6 +207,7 @@ def AnalyzePreparedWindow(
         if SAVE_COIN_HISTORY:
             daily_coin_rows.extend(coin_rows)
 
+    # Optional parity check against the C++/Numba search engine output
     search_profit = (
         VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS)
         if VERIFY_PARITY
@@ -270,9 +215,22 @@ def AnalyzePreparedWindow(
     )
 
     final_summary = daily_summaries[-1]
-    maximum_drawdown = CalculateMaximumDrawdown(daily_summaries)
+
+    # Calculate the maximum drawdown across the entire trading window
+    if not daily_summaries:
+        maximum_drawdown = 0.0
+    portfolios = np.asarray(
+        [row["Total_Portfolio"] for row in daily_summaries], dtype=np.float64
+    )
+    running_high = np.maximum.accumulate(portfolios)
+    valid = running_high > 0.0
+    drawdowns = np.zeros_like(portfolios)
+    drawdowns[valid] = (portfolios[valid] / running_high[valid] - 1.0) * 100.0
+    maximum_drawdown = float(np.min(drawdowns))
+
     final_summary["Max_Drawdown_Percent"] = maximum_drawdown
 
+    # Setup the output directory structure based on parameter configuration
     output_folder = (
         Path("ValidationsResults")
         / WINDOW_ID
@@ -280,9 +238,11 @@ def AnalyzePreparedWindow(
     )
     output_folder.mkdir(parents=True, exist_ok=True)
 
+    # Save summary metrics to a parquet file
     summary_df = pd.DataFrame(daily_summaries)
     summary_df.to_parquet(output_folder / "Summary.parquet", index=False)
 
+    # Conditionally save detailed coin histories and the final state
     coins_df = pd.DataFrame(daily_coin_rows)
     if SAVE_COIN_HISTORY:
         coins_df.to_parquet(output_folder / "Coins.parquet", index=False)
@@ -295,27 +255,90 @@ def AnalyzePreparedWindow(
     return summary_df, coins_df, state
 
 
-def AnalyzeWindow(
-    PARAMETERS, START_DATE, END_DATE, VERIFY_PARITY=True, SAVE_COIN_HISTORY=True
-):
-    return AnalyzePreparedWindow(
-        PARAMETERS=PARAMETERS,
-        prepared=PrepareValidationWindow(START_DATE, END_DATE),
-        VERIFY_PARITY=VERIFY_PARITY,
-        SAVE_COIN_HISTORY=SAVE_COIN_HISTORY,
+def DateToTimestampValue(Date, timestamps):
+    """Converts a datetime type object to a int timestamp value"""
+    timestamps = np.asarray(timestamps)
+    boundary = np.datetime64(str(Date), "ns")
+
+    # If the timestamps are already in datetime format, return the timestamp value
+    if np.issubdtype(timestamps.dtype, np.datetime64):
+        return boundary
+
+    # If the timestamps are formatted as a number, we detect the units and transform the day to it's adequate timestamp value.
+    if np.issubdtype(timestamps.dtype, np.number):
+        epoch = np.datetime64("1970-01-01T00:00:00", "ns")
+        nanoseconds = int((boundary - epoch) / np.timedelta64(1, "ns"))
+        divisor = {"s": 1_000_000_000, "ms": 1_000_000, "us": 1_000, "ns": 1}[
+            DetectTimestampUnit(timestamps)
+        ]
+        return nanoseconds / divisor
+
+    # Fallback to string representation
+    return str(Date)
+
+
+def BuildChronologicalChunks(timestamps, START_DATE, END_DATE):
+    """Groups timestamps into daily chunks, returning their start and end indices."""
+    start_date, end_date = (
+        datetime.strptime(START_DATE, "%Y-%m-%d").date(),
+        datetime.strptime(END_DATE, "%Y-%m-%d").date(),
     )
+    chunks, current_date = [], start_date
+
+    # Iterate day by day, finding the array boundaries using binary search
+    while current_date <= end_date:
+        next_date = current_date + timedelta(days=1)
+        start_index = int(
+            np.searchsorted(
+                timestamps, DateToTimestampValue(current_date, timestamps), side="left"
+            )
+        )
+        end_index = int(
+            np.searchsorted(
+                timestamps, DateToTimestampValue(next_date, timestamps), side="left"
+            )
+        )
+
+        # Only append a chunk if there is data for this date range
+        if end_index > start_index:
+            chunks.append((start_index, end_index, np.datetime64(current_date, "D")))
+        current_date = next_date
+    return chunks
+
+
+def PrepareValidationWindow(START_DATE, END_DATE):
+    """Loads historical trade data and prepares chronological chunks for validation."""
+    WINDOW_ID = f"S{START_DATE}E{END_DATE}"
+
+    # Load all raw trades within the date range
+    timestamps, prices, coins = LoadWindowTrades(WINDOW_ID, return_timestamps=True)
+
+    # Pre-calculate chunk bounds for efficient daily processing
+    chunks = BuildChronologicalChunks(timestamps, START_DATE, END_DATE)
+
+    if len(chunks) == 0:
+        raise RuntimeError(f"No historical observations were loaded for {WINDOW_ID}.")
+
+    return {
+        "Window_ID": WINDOW_ID,
+        "START_DATE": START_DATE,
+        "END_DATE": END_DATE,
+        "timestamps": timestamps,
+        "prices": prices,
+        "coins": coins,
+        "chunks": chunks,
+    }
 
 
 if __name__ == "__main__":
-    REGIONS_FILE = Path("TempFiles/Detailed_PromisingRegions5D.parquet")
-    START_DATE, END_DATE = "2025-11-20", "2026-02-20"
-    REPRESENTATIVE = "CENTER"
-    VERIFY_FIRST_REGION, SAVE_COIN_HISTORY = True, True
-
+    # Load the targeted parameter regions generated by the search algorithm
     database = pq.read_table(REGIONS_FILE).to_pandas()
     prefix = REPRESENTATIVE.upper()
+
+    # Prepare the validation data once to avoid overhead during iterations
     prepared = PrepareValidationWindow(START_DATE, END_DATE)
 
+    # Validate each promising parameter region against the data
     for i in range(len(database)):
         AnalyzePreparedWindow(
             PARAMETERS=(
