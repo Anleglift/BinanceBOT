@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS coin_state (
     money NUMERIC(30, 12) NOT NULL,
     shares NUMERIC(30, 12) NOT NULL DEFAULT 0,
 
+    market_reference DOUBLE PRECISION,
+    market_lowest DOUBLE PRECISION,
     crashing BOOLEAN NOT NULL DEFAULT FALSE,
 
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

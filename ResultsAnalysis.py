@@ -563,4 +563,4 @@ def ResultBias(
 
 
 if __name__ == "__main__":
-    ResultBias("Detailed", 100)
+    ResultBias("Coarse", 10)
