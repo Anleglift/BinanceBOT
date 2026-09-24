@@ -85,13 +85,10 @@ CREATE TABLE IF NOT EXISTS executed_trades (
 
     price NUMERIC(30, 12) NOT NULL,
     quantity NUMERIC(30, 12) NOT NULL,
-
-    money_before NUMERIC(30, 12),
-    money_after NUMERIC(30, 12),
+    money NUMERIC(30, 12),
 
     commission NUMERIC(30, 12),
     commission_asset VARCHAR(20),
-
     binance_order_id BIGINT
 );
 

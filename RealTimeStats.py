@@ -67,12 +67,13 @@ def restart_on_error(delay=5, errors=(Exception,), loop_name="LOOP"):
                     print(f"ERROR WITH LOOP {loop_name}: {e}")
                     await self.database_queue.put(
                         {
-                            "query": "INSERT INTO bot_events ((SELECT COALESCE(MAX(id), 0) + 1 FROM bot_events), level, events, details) VALUES ($1, $2, $3, $4)",
-                            "args": (
+                            "query": f"""INSERT INTO bot_events ( id, level, events, details) 
+                                        VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM bot_events), $1, $2, $3)""",
+                            "args": [
                                 3,
                                 "ERROR LOOP",
                                 f"Loop: {loop_name} has run into a problem: {e}",
-                            ),
+                            ],
                         }
                     )
                     await asyncio.sleep(delay)
@@ -92,14 +93,16 @@ def handle_errors(fallback_value=None, errors=(Exception,), func_name="FUNC"):
                 return await func(self, *args, **kwargs)
             except errors as e:
                 print(f"ERROR WITH LOOP {func_name}: {e}")
+
                 await self.database_queue.put(
                     {
-                        "query": "INSERT INTO bot_events ((SELECT COALESCE(MAX(id), 0) + 1 FROM bot_events), level, events, details) VALUES ($1, $2, $3, $4)",
-                        "args": (
+                        "query": f"""INSERT INTO bot_events ( id, level, events, details) 
+                                    VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM bot_events), $1, $2, $3)""",
+                        "args": [
                             3,
-                            "ERROR FUNCTION",
-                            f"Function: {func_name} has run into a problem: {e}",
-                        ),
+                            "ERROR FUNC",
+                            f"Func: {func_name} has run into a problem: {e}",
+                        ],
                     }
                 )
                 return fallback_value
@@ -129,6 +132,8 @@ class BinanceBOT:
 
         self.money = np.full(self.size, 500.0, dtype=np.float64)
         self.shares = np.zeros(self.size, dtype=np.float64)
+
+        self.active = np.zeros(self.size, dtype=np.bool_)
 
         # Crashing coings variables
         self.market_reference = np.zeros(self.size, dtype=np.float64)
@@ -211,7 +216,7 @@ class BinanceBOT:
             if not same:
                 await con.execute(
                     """
-                    INSERT INTO strategy_config (id, sd, gi, gd, min_mc, max_mc, starting_money) VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    INSERT INTO strategy_config (id, sd, gd, gi, min_mc, max_mc, starting_money) VALUES ($1, $2, $3, $4, $5, $6, $7)
                     ON CONFLICT (id) DO UPDATE SET 
                         sd = EXCLUDED.sd, 
                         gi = EXCLUDED.gi, 
@@ -236,7 +241,9 @@ class BinanceBOT:
             # Fetch all records at once using PostgreSQL's ANY() operator
             results = await con.fetch(
                 """
-                SELECT * FROM coin_state WHERE coin_id = ANY($1)
+                SELECT * FROM coin_state AS cs 
+                LEFT JOIN coins AS c ON cs.coin_id = c.id 
+                WHERE coin_id = ANY($1)
                 """,
                 coin_ids,
             )
@@ -258,6 +265,8 @@ class BinanceBOT:
                 self.market_lowest[row["coin_id"]] = row["market_lowest"]
                 self.crashing[row["coin_id"]] = row["crashing"]
 
+                self.active[row["coin_id"]] = row["active"]
+
             for coin_id in missing_coin_ids:
                 await con.execute(
                     """
@@ -275,6 +284,10 @@ class BinanceBOT:
                         0,
                     ),
                 )
+
+                for _, data in SYMBOLS.items():
+                    self.money[data["id"]] = data["allocated_money"]
+                    self.active[data["id"]] = data["active"]
 
     @restart_on_error(loop_name="BinanceStream")
     async def BinanceStream(self):
@@ -388,6 +401,10 @@ class BinanceBOT:
                     [False, price, price],
                     f"coin_id = {coin}",
                 )
+
+        if not self.active[coin]:
+            return
+
         if self.phase[coin] == 0:
             if price > self.reference[coin]:
                 self.reference[coin] = price
@@ -414,7 +431,9 @@ class BinanceBOT:
             if (price - self.lowest[coin]) / self.lowest[coin] * 100.0 >= self.gi:
                 if self.min_mc <= sum(self.crashing) <= self.max_mc:
                     # To match backtest exactly, Market Crash counts (MC) logic must be injected here
-                    await self.execution_queue.put({"action": "BUY", "coin": coin})
+                    await self.execution_queue.put(
+                        {"action": "BUY", "coin": coin, "price": price}
+                    )
                     self.phase[coin] = 2
                     self.highest[coin] = price
 
@@ -448,7 +467,9 @@ class BinanceBOT:
                     f"coin_id = {coin}",
                 )
             if (price - self.highest[coin]) / self.highest[coin] * 100.0 <= -self.gd:
-                await self.execution_queue.put({"action": "SELL", "coin": coin})
+                await self.execution_queue.put(
+                    {"action": "SELL", "coin": coin, "price": price}
+                )
                 self.phase[coin] = 0
                 self.reference[coin] = self.lowest[coin] = self.highest[coin] = price
 
@@ -466,7 +487,42 @@ class BinanceBOT:
 
             action = data["action"]
             coin = data["coin"]
+            price = data["price"]
+            quantity = 0
 
+            if action == "BUY":
+                self.shares[coin] = self.money[coin] / price
+                quantity = self.shares[coin]
+                self.money[coin] = 0
+            if action == "SELL":
+                self.money[coin] = self.shares[coin] * price
+                quantity = self.shares[coin]
+                self.shares[coin] = 0
+
+            await self.UpdateValues(
+                "coin_state",
+                ["shares", "money"],
+                [self.shares[coin], self.money[coin]],
+                f"coin_id = {coin}",
+            )
+
+            await self.database_queue.put(
+                {
+                    "query": f"""INSERT INTO executed_trades ( id, coin_id, strategy_config_id, time, side, price, quantity, money, commission, commission_asset, binance_order_id) 
+                    VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM executed_trades), $1, (SELECT strategy_config_id FROM coin_state WHERE coin_id = $1), $2, $3, $4, $5, $6, $7, $8, $9)""",
+                    "args": [
+                        coin,
+                        datetime.now(),
+                        action,
+                        price,
+                        quantity,
+                        self.money[coin],
+                        None,
+                        None,
+                        None,
+                    ],
+                }
+            )
             symbol = list(SYMBOLS.items())[coin][0]
             print(f"[{action}] EXECUTING REST API MARKET ORDER -> {symbol}")
 
@@ -479,6 +535,18 @@ class BinanceBOT:
         await self.database_queue.put(
             {
                 "query": f"UPDATE {table} SET {set_condition} WHERE {condition}",
+                "args": values,
+            }
+        )
+
+    @handle_errors(func_name="InsertValues")
+    async def InsertValues(self, table, columns, values):
+        first_clause = ", ".join(columns)
+        second_clause = ", ".join([f"${i+1}" for i in range(len(columns))])
+
+        await self.database_queue.put(
+            {
+                "query": f"INSERT INTO {table} ({first_clause}) VALUES ({second_clause})",
                 "args": values,
             }
         )
