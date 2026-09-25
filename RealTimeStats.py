@@ -1,5 +1,5 @@
+from datetime import datetime, timezone
 from dotenv import load_dotenv
-from datetime import datetime
 from functools import wraps
 import numpy as np
 import websockets
@@ -45,11 +45,11 @@ SYMBOLS = {
 # Hardcoded best strategy output from your Out-of-Sample Validation phase
 DEFAULT_CONFIG = {
     "id": 0,
-    "sd": 0,
-    "gd": 0,
-    "gi": 0,
-    "min_mc": 10,
-    "max_mc": 20,
+    "sd": 0.9,
+    "gd": 4.6,
+    "gi": 9.3,
+    "min_mc": 0,
+    "max_mc": 27,
     "starting_money": 500,
 }
 
@@ -67,10 +67,10 @@ def restart_on_error(delay=5, errors=(Exception,), loop_name="LOOP"):
                     print(f"ERROR WITH LOOP {loop_name}: {e}")
                     await self.database_queue.put(
                         {
-                            "query": f"""INSERT INTO bot_events ( id, level, events, details) 
+                            "query": f"""INSERT INTO bot_events ( id, level, event, details) 
                                         VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM bot_events), $1, $2, $3)""",
                             "args": [
-                                3,
+                                "3",
                                 "ERROR LOOP",
                                 f"Loop: {loop_name} has run into a problem: {e}",
                             ],
@@ -96,10 +96,10 @@ def handle_errors(fallback_value=None, errors=(Exception,), func_name="FUNC"):
 
                 await self.database_queue.put(
                     {
-                        "query": f"""INSERT INTO bot_events ( id, level, events, details) 
+                        "query": f"""INSERT INTO bot_events ( id, level, event, details) 
                                     VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM bot_events), $1, $2, $3)""",
                         "args": [
-                            3,
+                            "3",
                             "ERROR FUNC",
                             f"Func: {func_name} has run into a problem: {e}",
                         ],
@@ -114,12 +114,17 @@ def handle_errors(fallback_value=None, errors=(Exception,), func_name="FUNC"):
 
 class BinanceBOT:
     def __init__(self):
+        # Binance coins variables
         self.url = "wss://stream.binance.com:9443/stream?streams=" + "/".join(
             f"{s.lower()}@aggTrade" for s in SYMBOLS
         )
         self.size = len(SYMBOLS)
+
+        # DB variables
         self.database_url = os.getenv("DATABASE_URL")
         self.db_pool = None
+
+        # Aggregate trades variables
         self.grace_period = 2
         self.buckets = {}
 
@@ -309,10 +314,11 @@ class BinanceBOT:
         last_processed_second = None
         while True:
             data = await self.aggregate_queue.get()
-            coin_id, price, quantity = (
+            coin_id, price, quantity, trades = (
                 SYMBOLS[data["s"]]["id"],
                 float(data["p"]),
                 float(data["q"]),
+                float(data["l"]) - float(data["f"]) + 1,
             )
             trade_second = data["T"] // 1000
 
@@ -322,12 +328,17 @@ class BinanceBOT:
             if trade_second not in self.buckets:
                 self.buckets[trade_second] = {
                     "Second": trade_second,
+                    "Time": datetime.fromtimestamp(
+                        int(data["T"]) / 1000, tz=timezone.utc
+                    ),
                     "Weights": np.zeros(self.size, dtype=np.float64),
                     "Sums": np.zeros(self.size, dtype=np.float64),
+                    "Trades": np.zeros(self.size, dtype=np.float64),
                 }
 
             self.buckets[trade_second]["Weights"][coin_id] += quantity
             self.buckets[trade_second]["Sums"][coin_id] += price * quantity
+            self.buckets[trade_second]["Trades"][coin_id] += trades
 
             # Sequential popping guarantees continuous strategy execution even during momentary volume drop-offs
             while last_processed_second < trade_second - self.grace_period:
@@ -337,8 +348,10 @@ class BinanceBOT:
                     await self.update_queue.put(
                         {
                             "Second": last_processed_second,
+                            "Time": datetime.now(),
                             "Weights": np.zeros(self.size, dtype=np.float64),
                             "Sums": np.zeros(self.size, dtype=np.float64),
+                            "Trades": np.zeros(self.size, dtype=np.float64),
                         }
                     )
                 last_processed_second += 1
@@ -350,6 +363,20 @@ class BinanceBOT:
             for coin_id in range(self.size):
                 if data["Weights"][coin_id] > 0:
                     vwap = data["Sums"][coin_id] / data["Weights"][coin_id]
+
+                    await self.database_queue.put(
+                        {
+                            "query": f"INSERT INTO market_seconds ( time, coin_id, vwap, volume, agg_trade_count) VALUES ($1, $2, $3, $4, $5)",
+                            "args": [
+                                data["Time"],
+                                coin_id,
+                                vwap,
+                                data["Weights"][coin_id],
+                                data["Trades"][coin_id],
+                            ],
+                        }
+                    )
+
                     await self.ProcessSignal(coin_id, vwap)
 
     @handle_errors(func_name="ProcessSignal")
@@ -357,6 +384,13 @@ class BinanceBOT:
         """Live Execution Logic Mirroring the Numba State Machine"""
         if self.reference[coin] == 0:
             self.reference[coin] = self.lowest[coin] = self.highest[coin] = price
+
+            await self.UpdateValues(
+                "coin_state",
+                ["reference", "lowest", "highest"],
+                [price, price, price],
+                f"coin_id = {coin}",
+            )
             return
 
         if not self.crashing[coin]:
@@ -535,18 +569,6 @@ class BinanceBOT:
         await self.database_queue.put(
             {
                 "query": f"UPDATE {table} SET {set_condition} WHERE {condition}",
-                "args": values,
-            }
-        )
-
-    @handle_errors(func_name="InsertValues")
-    async def InsertValues(self, table, columns, values):
-        first_clause = ", ".join(columns)
-        second_clause = ", ".join([f"${i+1}" for i in range(len(columns))])
-
-        await self.database_queue.put(
-            {
-                "query": f"INSERT INTO {table} ({first_clause}) VALUES ({second_clause})",
                 "args": values,
             }
         )
