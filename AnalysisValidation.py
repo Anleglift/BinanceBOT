@@ -23,8 +23,8 @@ ID_SYMBOLS = {coin_id: symbol for symbol, coin_id in SYMBOLS_ID.items()}
 
 # Global configuration variables for the validation run
 REGIONS_FILE = Path("TempFiles/Detailed_PromisingRegions5D.parquet")
-START_DATE, END_DATE = "2026-03-04", "2026-06-04"
-REPRESENTATIVE = "CENTER"
+START_DATE, END_DATE = "2025-09-02", "2026-09-02"
+REPRESENTATIVE = "PEAK"
 VERIFY_FIRST_REGION, SAVE_COIN_HISTORY = True, True
 
 

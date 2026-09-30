@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS coin_state (
     lowest DOUBLE PRECISION,
     highest DOUBLE PRECISION,
 
-    money NUMERIC(30, 12) NOT NULL,
+    money_to_invest NUMERIC(30, 12) NOT NULL,
+    invested_money NUMERIC(30, 12) NOT NULL DEFAULT 0,
     shares NUMERIC(30, 12) NOT NULL DEFAULT 0,
 
     market_reference DOUBLE PRECISION,
@@ -68,8 +69,8 @@ CREATE TABLE IF NOT EXISTS coin_state (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CHECK (phase BETWEEN 0 AND 2),
-    CHECK (money >= 0),
-    CHECK (shares >= 0),
+    CHECK (money_to_invest >= 0),
+    CHECK (invested_money >= 0),
 
     PRIMARY KEY (coin_id)
 );
@@ -86,6 +87,8 @@ CREATE TABLE IF NOT EXISTS executed_trades (
     price NUMERIC(30, 12) NOT NULL,
     quantity NUMERIC(30, 12) NOT NULL,
     money NUMERIC(30, 12),
+
+    response TEXT,
 
     commission NUMERIC(30, 12),
     commission_asset VARCHAR(20),
