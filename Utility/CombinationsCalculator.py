@@ -20,11 +20,10 @@ PHASES = {
 def CalculateTotalCombinations(phase):
     file_path = ""
     for root, dirs, files in os.walk(
-        "C:/Users/a/Documents/GitHub/BinanceBOT/AnalysisResults"
+        "C:/Users/a/OneDrive/Documente/GitHub/BinanceBOT/AnalysisResults"
     ):
         for file in files:
             if f"{phase}_ActualSearchRegions.parquet" == file:
-                print(root)
                 file_path = root + f"/{phase}_ActualSearchRegions.parquet"
 
     data = pq.read_table(file_path).to_pandas()
@@ -37,8 +36,12 @@ def CalculateTotalCombinations(phase):
         sd = int((data["SD_Max"][i] - data["SD_Min"][i] + step) / step)
         gd = int((data["GD_Max"][i] - data["GD_Min"][i] + step) / step)
         gi = int((data["GI_Max"][i] - data["GI_Min"][i] + step) / step)
-        min_mc = int((data["MIN_MC_Max"][i] - data["MIN_MC_Min"][i]) / mc_step)
-        max_mc = int((data["MAX_MC_Max"][i] - data["MAX_MC_Min"][i]) / mc_step)
+        min_mc = int(
+            (data["MIN_MC_Max"][i] - data["MIN_MC_Min"][i] + mc_step) / mc_step
+        )
+        max_mc = int(
+            (data["MAX_MC_Max"][i] - data["MAX_MC_Min"][i] + mc_step) / mc_step
+        )
         total += sd * gd * gi * min_mc * max_mc
 
     print(total)
@@ -46,5 +49,5 @@ def CalculateTotalCombinations(phase):
 
 if __name__ == "__main__":
     CalculateTotalCombinations(
-        "Coarse",
+        "Fine",
     )

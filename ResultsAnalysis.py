@@ -52,7 +52,7 @@ def GetStepDecimals(step):
 
 def AddNextPhaseBounds(regions, Phase, padding_cells=REGION_PADDING_CELLS):
     """Adds a padding of one step to each region in both directions to broaden the search and make it safer."""
-    PHASE_ORDER = {"Coarse": "Detailed", "Detailed": "Fine", "Fine": None}
+    PHASE_ORDER = {"Coarse": "Detailed", "Detailed": "Fine", "Fine": "Fine"}
     next_phase = PHASE_ORDER.get(Phase)
     if len(regions) == 0 or next_phase is None:
         return regions.copy()
@@ -563,4 +563,4 @@ def ResultBias(
 
 
 if __name__ == "__main__":
-    ResultBias("Detailed", 10)
+    ResultBias("Fine", 10)
