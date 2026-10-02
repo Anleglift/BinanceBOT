@@ -51,11 +51,11 @@ SYMBOLS = {
 # Hardcoded best strategy output from your Out-of-Sample Validation phase
 DEFAULT_CONFIG = {
     "id": 0,
-    "sd": 0.0,
-    "gd": 0.0,
-    "gi": 0.0,
-    "min_mc": 0,
-    "max_mc": 27,
+    "sd": 0.90,
+    "gd": 4.25,
+    "gi": 8.60,
+    "min_mc": 3,
+    "max_mc": 24,
     "starting_money": 500,
 }
 
