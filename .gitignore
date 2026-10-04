@@ -184,3 +184,5 @@ cython_debug/
 # AnalysisResults/*
 TempFiles/*
 ValidationsResults/*
+AnalysisResults/*
+HistoricalTrades/*
