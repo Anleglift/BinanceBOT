@@ -1,4 +1,4 @@
-# 🚀 Binance 5D Quantitative Trading Engine & Backtesting Pipeline
+# Binance 5D Quantitative Trading Engine & Backtesting Pipeline
 
 A high-performance, end-to-end quantitative trading infrastructure built in Python, Numba, AsyncIO, and PostgreSQL/TimescaleDB. 
 
@@ -11,7 +11,7 @@ This repository contains a complete pipeline designed to:
 
 ---
 
-## 📌 Architecture & System Overview
+## Architecture & System Overview
 
 [ Binance Vision Data ] ---> Download & Resample (1s VWAP Parquet)
 |
@@ -32,7 +32,7 @@ v
 
 ---
 
-## 🧮 Strategy Core & 5D Parameter Space
+## Strategy Core & 5D Parameter Space
 
 The trading strategy evaluates structural price drops (dips), sudden recovery momentum, trailing profit-taking exits, and macro-market crash filters across a basket of **29 cryptocurrency pairs**.
 
@@ -48,7 +48,7 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 
 ---
 
-## 📁 Repository Structure
+## Repository Structure
 
 .
 ├── DownloadHistoricalTrades.py  # Historical tick data downloader & VWAP aggregator
@@ -67,7 +67,7 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 
 ---
 
-## 📄 Module Breakdown
+## Module Breakdown
 
 ### 1. `DownloadHistoricalTrades.py`
 * **Purpose:** Downloads raw `aggTrades` daily ZIP archives from `data.binance.vision`.
@@ -113,7 +113,7 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 
 ---
 
-## 🗄️ Database Architecture
+## Database Architecture
 
 The system utilizes **PostgreSQL** with the **TimescaleDB** extension.
 
@@ -128,7 +128,7 @@ The system utilizes **PostgreSQL** with the **TimescaleDB** extension.
 
 ---
 
-## 🛠️ Infrastructure Setup & Installation
+## Infrastructure Setup & Installation
 
 ### Prerequisites
 * **OS:** Ubuntu 24.04 LTS
@@ -150,13 +150,13 @@ python3 -m venv venv
 source venv/bin/activate
 pip install --upgrade pip
 pip install numpy pandas pyarrow numba asyncpg websockets requests python-dotenv tqdm matplotlib
+
 2. Environment Configuration (.env)
 Create a .env file in the project root:
-
-Code snippet
 API_KEY=your_binance_api_key_here
 SECRET_KEY=your_binance_secret_key_here
 DATABASE_URL=postgresql://binance:YOUR_PASSWORD@localhost:5432/binance_bot
+
 3. Database Initialization
 Bash
 # Create database user and database
@@ -167,68 +167,18 @@ sudo -u postgres psql -d binance_bot -c "CREATE EXTENSION IF NOT EXISTS timescal
 
 # Initialize schema
 psql -U binance -d binance_bot -h localhost -f Database/schema.sql
-⚙️️ Operating Instructions
+
+Operating Instructions
+
 1. Download Historical Data
 Fetch past historical tick data and generate 1s VWAP parquets:
-
-Bash
 python DownloadHistoricalTrades.py
+
 2. Execute Strategy Search Pipeline
 Run the multi-phase grid search over designated rolling windows:
-
-Bash
 python FullAnalysis.py
+
 3. Run Out-of-Sample Validation
 Validate top candidate regions against unseen datasets:
-
-Bash
 python AnalysisValidation.py
-4. Deploy Live Bot Daemon
-Deploy RealTimeStats.py as a system background service:
-
-Bash
-# Edit systemd unit file
-sudo nano /etc/systemd/system/binancebot.service
-Paste configuration:
-
-Ini, TOML
-[Unit]
-Description=Binance 5D Quantitative Trading Daemon
-After=network.target postgresql.service
-
-[Service]
-Type=simple
-User=root
-WorkingDirectory=/root/BinanceBOT
-ExecStart=/root/BinanceBOT/venv/bin/python /root/BinanceBOT/RealTimeStats.py
-Restart=always
-RestartSec=5
-Environment=PYTHONUNBUFFERED=1
-EnvironmentFile=/root/BinanceBOT/.env
-
-[Install]
-WantedBy=multi-user.target
-Enable and start service:
-
-Bash
-sudo systemctl daemon-reload
-sudo systemctl enable binancebot
-sudo systemctl start binancebot
-📊 Monitoring & Telemetry
-View Real-Time Live Logs
-Bash
-# Stream live stdout/stderr prints
-journalctl -u binancebot -f -o cat
-
-# Check service status and memory footprint
-sudo systemctl status binancebot
-Query Executed Trades
-Bash
-psql -U binance -d binance_bot -h localhost -c \
-"SELECT time, side, price, quantity, money FROM executed_trades ORDER BY time DESC LIMIT 10;"
-🔒 Security Best Practices
-Ensure .env is listed inside .gitignore before pushing changes to remote repositories.
-
-Use UFW to restrict open ports (sudo ufw default deny incoming, sudo ufw allow 22/tcp, sudo ufw enable).
-
-Connect to PostgreSQL externally using SSH Tunneling via port 5432 mapped to localhost.
+```
