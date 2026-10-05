@@ -13,21 +13,19 @@ This repository contains a complete pipeline designed to:
 
 ## Architecture & System Overview
 
-[ Binance Vision Data ] ---> Download & Resample (1s VWAP Parquet)
-|
-v
-[ Strategy Search ] -------> Numba-Accelerated Multi-Phase Grid Search
-(Coarse -> Detailed -> Fine Phases)
-|
-v
-[ Density Analysis ] ------> Peak Clustering & 5D Region Discretization
-|
-v
-[ Validation Engine ] -----> Out-Of-Sample Memory-Mapped Backtesting
-|
-v
-[ Live Async Bot ] --------> Binance WebSockets -> Numba Signal Processor
--> Order Execution -> TimescaleDB / Systemd
+[ Binance Vision Data ] Download & Resample (1s VWAP Parquet)  
+                                |  
+                                v  
+[ Strategy Search ] Numba-Accelerated Multi-Phase Grid Search (Coarse -> Detailed -> Fine Phases)  
+                                |  
+                                v  
+[ Density Analysis ] Peak Clustering & 5D Region Discretization  
+                                |  
+                                v  
+[ Validation Engine ] Out-Of-Sample Memory-Mapped Backtesting  
+                                |  
+                                v  
+[ Live Async Bot ] Binance WebSockets -> Numba Signal Processor -> Order Execution -> TimescaleDB / Systemd  
 
 
 ---
@@ -50,7 +48,6 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 
 ## Repository Structure
 
-.
 ├── DownloadHistoricalTrades.py  # Historical tick data downloader & VWAP aggregator  
 ├── FullAnalysis.py              # Strategy search pipeline & multi-phase orchestration  
 ├── HistoricalAnalysis.py        # Numba-accelerated backtesting & shared-memory engine  
