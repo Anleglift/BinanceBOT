@@ -51,18 +51,18 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 ## Repository Structure
 
 .
-├── DownloadHistoricalTrades.py  # Historical tick data downloader & VWAP aggregator
-├── FullAnalysis.py              # Strategy search pipeline & multi-phase orchestration
-├── HistoricalAnalysis.py        # Numba-accelerated backtesting & shared-memory engine
-├── ResultsAnalysis.py           # Density peak clustering & 5D region extraction
-├── AnalysisValidation.py        # Out-of-sample memory-mapped backtesting validator
-├── RealTimeStats.py             # Live trading bot engine (AsyncIO + Binance WebSockets)
-├── Database/
-│   └── schema.sql               # PostgreSQL / TimescaleDB table definitions
-├── HistoricalTrades/            # Local storage for historical 1s VWAP Parquet files
-├── AnalysisResults/             # Output folder for raw grid-search evaluation runs
-├── ValidationsResults/          # Output folder for out-of-sample backtest snapshots
-└── TempFiles/                   # Intermediate shared memory arrays & region files
+├── DownloadHistoricalTrades.py  # Historical tick data downloader & VWAP aggregator  
+├── FullAnalysis.py              # Strategy search pipeline & multi-phase orchestration  
+├── HistoricalAnalysis.py        # Numba-accelerated backtesting & shared-memory engine  
+├── ResultsAnalysis.py           # Density peak clustering & 5D region extraction  
+├── AnalysisValidation.py        # Out-of-sample memory-mapped backtesting validator  
+├── RealTimeStats.py             # Live trading bot engine (AsyncIO + Binance WebSockets)  
+├── Database/  
+│   └── schema.sql               # PostgreSQL / TimescaleDB table definitions  
+├── HistoricalTrades/            # Local storage for historical 1s VWAP Parquet files  
+├── AnalysisResults/             # Output folder for raw grid-search evaluation runs  
+├── ValidationsResults/          # Output folder for out-of-sample backtest snapshots  
+└── TempFiles/                   # Intermediate shared memory arrays & region files  
 
 
 ---
