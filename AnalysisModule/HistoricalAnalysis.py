@@ -769,8 +769,6 @@ def AnalyzeWindow(
         Total = len(possible_combinations)
         PROCESSES = min(max(1, CPU_COUNT - 2), MAX_PROCESSES, Total)
 
-        PROCESSES = 8
-
         print(f"Spawned {PROCESSES} processes")
         UPDATE_INTERVAL = max(1, Total // 100)
         POOL_START = perf_counter()
