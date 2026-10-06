@@ -9,8 +9,8 @@ import json
 import math
 
 PIPELINE_VERSION = "7"
-DEFAULT_LATEST_WINDOW_END = "2026-03-03"
-DEFAULT_ANALYSIS_ROOT = "AnalysisResults"
+DEFAULT_LATEST_WINDOW_END = "2026-10-04"
+DEFAULT_ANALYSIS_ROOT = "AnalysisModule/AnalysisResults"
 
 ######################################## PHASE CONFIG ###############################################
 # P_Step and MC_Div MUST match ResultsAnalysis.PHASE_CONFIG for the same phase.
@@ -736,7 +736,9 @@ def StartFullAnalysis(
         )
 
         # Save the promising regions to separate file
-        source = Path("TempFiles") / f"{Phase}_PromisingRegions5D.parquet"
+        source = (
+            Path("AnalysisModule/TempFiles") / f"{Phase}_PromisingRegions5D.parquet"
+        )
         if not source.exists():
             return
         destination = run_root / f"{Phase}_PromisingRegions5D.parquet"
@@ -752,7 +754,6 @@ def StartFullAnalysis(
 if __name__ == "__main__":
     StartFullAnalysis(
         windows=1,
-        window_span=183,
+        window_span=1,
         overlap=0,
-        run_id="StrategySearch_V6_cce4382c0852",
     )

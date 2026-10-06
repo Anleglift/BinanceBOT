@@ -13,19 +13,19 @@ This repository contains a complete pipeline designed to:
 
 ## Architecture & System Overview
 
-[ Binance Vision Data ] Download & Resample (1s VWAP Parquet)  
+[ Download Module ] [ Binance Vision Data ] Download & Resample (1s VWAP Parquet)  
                                 |  
                                 v  
-[ Strategy Search ] Numba-Accelerated Multi-Phase Grid Search (Coarse -> Detailed -> Fine Phases)  
+[ Analysis Module ] [ Strategy Search ] Numba-Accelerated Multi-Phase Grid Search (Coarse -> Detailed -> Fine Phases)  
                                 |  
                                 v  
-[ Density Analysis ] Peak Clustering & 5D Region Discretization  
+[ Analysis Module ] [ Density Analysis ] Peak Clustering & 5D Region Discretization  
                                 |  
                                 v  
-[ Validation Engine ] Out-Of-Sample Memory-Mapped Backtesting  
+[ Analysis Module ] [ Validation Engine ] Out-Of-Sample Memory-Mapped Backtesting  
                                 |  
                                 v  
-[ Live Async Bot ] Binance WebSockets -> Numba Signal Processor -> Order Execution -> TimescaleDB / Systemd  
+[ Trading Module ] [ Live Async Bot ] Binance WebSockets -> Numba Signal Processor -> Order Execution -> TimescaleDB / Systemd  
 
 
 ---
@@ -48,18 +48,24 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 
 ## Repository Structure
 
-├── DownloadHistoricalTrades.py  # Historical tick data downloader & VWAP aggregator  
-├── FullAnalysis.py              # Strategy search pipeline & multi-phase orchestration  
-├── HistoricalAnalysis.py        # Numba-accelerated backtesting & shared-memory engine  
-├── ResultsAnalysis.py           # Density peak clustering & 5D region extraction  
-├── AnalysisValidation.py        # Out-of-sample memory-mapped backtesting validator  
-├── RealTimeStats.py             # Live trading bot engine (AsyncIO + Binance WebSockets)  
-├── Database/  
-│   └── schema.sql               # PostgreSQL / TimescaleDB table definitions  
-├── HistoricalTrades/            # Local storage for historical 1s VWAP Parquet files  
-├── AnalysisResults/             # Output folder for raw grid-search evaluation runs  
-├── ValidationsResults/          # Output folder for out-of-sample backtest snapshots  
-└── TempFiles/                   # Intermediate shared memory arrays & region files  
+├── AnalysisModule
+│   ├── AnalysisResults/             # Output folder for raw grid-search evaluation runs 
+│   ├── ValidationsResults/          # Output folder for out-of-sample backtest snapshots  
+│   ├── TempFiles/                   # Intermediate shared memory arrays & region files
+│   ├── FullAnalysis.py              # Strategy search pipeline & multi-phase orchestration  
+│   ├── HistoricalAnalysis.py        # Numba-accelerated backtesting & shared-memory engine  
+│   ├── ResultsAnalysis.py           # Density peak clustering & 5D region extraction  
+│   └── AnalysisValidation.py        # Out-of-sample memory-mapped backtesting validator   
+├── DownloadModule
+│   ├── HistoricalTrades/            # Local storage for historical 1s VWAP Parquet files  
+│   └── DownloadHistoricalTrades.py  # Historical tick data downloader & VWAP aggregator  
+├── TradingModule
+│   ├── Database/  
+│   │   └── schema.sql               # PostgreSQL / TimescaleDB table definitions
+│   └── RealTimeStats.py             # Live trading bot engine (AsyncIO + Binance WebSockets)  
+└── UtilityModule
+    ├── BestValidationParameters.py  # Ranks the best parameters after the validation phase  
+    └── CombinationsCalculator.py    # Calculates the number of combinations for a given phase
 
 
 ---
@@ -107,6 +113,12 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
   * Aggregate stream bucketing with grace-period handling for continuous strategy signals.
   * Async execution queue interacting with Binance REST API (Market Orders with step-size precision alignment).
   * Auto-reconnecting streams and `asyncpg` queue workers for persistent telemetry logging.
+
+### 7. `BestValidationParameters.py`
+* **Purpose:** Fast and concise ranker for final validation parameter winners.
+
+### 8. `CombinationsCalculator.py`
+* **Purpose:** Simple nested for loops that generates all of the possible parameter combinations.
 
 ---
 
@@ -167,6 +179,8 @@ psql -U binance -d binance_bot -h localhost -f Database/schema.sql
 
 Operating Instructions
 
+## ALL SCRIPTS NEED TO BE RUN FROM ROOT ## 
+
 1. Download Historical Data
 Fetch past historical tick data and generate 1s VWAP parquets:
 python DownloadHistoricalTrades.py
@@ -178,4 +192,8 @@ python FullAnalysis.py
 3. Run Out-of-Sample Validation
 Validate top candidate regions against unseen datasets:
 python AnalysisValidation.py
+
+4. Start Live Trading Bot
+Migrate the best found parameter set and start the live trading bot.
+python RealTimeStats.py
 ```

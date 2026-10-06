@@ -2,10 +2,7 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 
-# Adjust to target a specific validation window or let it scan all windows
-VALIDATIONS_DIR = Path(
-    "ValidationsResults/S2026-03-04E2026-09-07"
-)  # Example: "ValidationsResults/S2026-03-04_2026-09-07"
+VALIDATIONS_DIR = Path("AnalysisModule/ValidationsResults/S2026-10-02E2026-10-03")
 MIN_TRADES = 15  # Filter out under-traded / stagnant parameters
 TOP_N_SHOW = 20  # Number of top strategies to print in the terminal
 

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 from pathlib import Path
@@ -41,6 +41,8 @@ SYMBOLS = [
     "RUNEUSDT",
     "INJUSDT",
 ]
+
+LATEST_DATE = "2026-10-04"
 
 
 def download_file(url):
@@ -219,11 +221,11 @@ def download_days(last_days):
     for i in range(last_days + 1):
 
         date = datetime.strptime(
-            "2026-09-03",
+            LATEST_DATE,
             "%Y-%m-%d",
         ).date() - timedelta(days=i)
 
-        OUTPUT_DIR = f"HistoricalTrades/{date}"
+        OUTPUT_DIR = f"DownloadModule/HistoricalTrades/{date}"
 
         os.makedirs(
             OUTPUT_DIR,
@@ -249,4 +251,4 @@ def download_days(last_days):
 
 
 if __name__ == "__main__":
-    download_days(365)
+    download_days(5)

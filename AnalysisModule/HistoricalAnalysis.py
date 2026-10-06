@@ -579,7 +579,7 @@ def LoadWindowTrades(WINDOW_ID, return_timestamps=False):
     removed_out_of_day_rows = 0
 
     while current_date <= end_date:
-        day_folder = Path("HistoricalTrades") / str(current_date)
+        day_folder = Path("DownloadModule/HistoricalTrades") / str(current_date)
         if not day_folder.exists():
             raise FileNotFoundError(f"Missing folder: {day_folder}")
 
@@ -716,7 +716,7 @@ def InitializeData(
         for m_min, m_max in market_crash_ranges
     ]
     if not possible_combinations:
-        raise ValueError("No valid combinations generated.")
+        return None, None, None
 
     prices, coins = LoadWindowTrades(WINDOW_ID)
     return possible_combinations, prices, coins
@@ -744,6 +744,10 @@ def AnalyzeWindow(
     possible_combinations, prices, coins = InitializeData(
         *PARAMETERS, STEP, MC_DIV, FOLDER
     )
+    if possible_combinations is None:
+        print(f"No valid parameter combinations for {FOLDER}. Skipping analysis.")
+        return
+
     price_shm, coin_shm = None, None
 
     try:
@@ -764,6 +768,8 @@ def AnalyzeWindow(
         CPU_COUNT = os.cpu_count() or 1
         Total = len(possible_combinations)
         PROCESSES = min(max(1, CPU_COUNT - 2), MAX_PROCESSES, Total)
+
+        PROCESSES = 8
 
         print(f"Spawned {PROCESSES} processes")
         UPDATE_INTERVAL = max(1, Total // 100)

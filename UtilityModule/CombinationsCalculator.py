@@ -20,7 +20,7 @@ PHASES = {
 def CalculateTotalCombinations(phase):
     file_path = ""
     for root, dirs, files in os.walk(
-        "C:/Users/a/OneDrive/Documente/GitHub/BinanceBOT/AnalysisResults"
+        "AnalysisModule/AnalysisResults"
     ):
         for file in files:
             if f"{phase}_ActualSearchRegions.parquet" == file:

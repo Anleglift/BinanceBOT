@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 from itertools import product
 import pyarrow.parquet as pq
 from pathlib import Path
@@ -470,7 +470,9 @@ def DeduplicateWindowStrategies(data, Phase):
     )
 
 
-def LoadPhaseResults(Phase, analysis_root="AnalysisResults", window_ids=None):
+def LoadPhaseResults(
+    Phase, analysis_root="AnalysisModule/AnalysisResults", window_ids=None
+):
     """Load all of the Results from the respective Phase."""
     analysis_root = Path(analysis_root)
 
@@ -508,7 +510,7 @@ def LoadPhaseResults(Phase, analysis_root="AnalysisResults", window_ids=None):
 def ResultBias(
     Phase,
     top_n=10,
-    analysis_root="AnalysisResults",
+    analysis_root="AnalysisModule/AnalysisResults",
     window_ids=None,
     region_padding_cells=REGION_PADDING_CELLS,
 ):
@@ -548,7 +550,7 @@ def ResultBias(
     regions = AddNextPhaseBounds(regions, Phase, region_padding_cells)
 
     # Save the regions to a separate file.
-    temp_folder = Path("TempFiles")
+    temp_folder = Path("AnalysisModule/TempFiles")
     temp_folder.mkdir(parents=True, exist_ok=True)
     regions.to_parquet(temp_folder / f"{Phase}_PromisingRegions5D.parquet", index=False)
 

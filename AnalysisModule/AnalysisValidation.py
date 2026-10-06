@@ -24,9 +24,9 @@ from HistoricalAnalysis import (
 ID_SYMBOLS = {coin_id: symbol for symbol, coin_id in SYMBOLS_ID.items()}
 
 # Global configuration variables for the validation run
-REGIONS_FILE = Path("TempFiles/Fine_PromisingRegions5D.parquet")
+REGIONS_FILE = Path("AnalysisModule/TempFiles/Fine_PromisingRegions5D.parquet")
 VERIFY_FIRST_REGION, SAVE_COIN_HISTORY = True, True
-START_DATE, END_DATE = "2026-03-04", "2026-09-07"
+START_DATE, END_DATE = "2026-10-02", "2026-10-03"
 PHASE = "Fine"
 MC_STEP = 1
 STEP = 0.05
@@ -236,7 +236,7 @@ def AnalyzePreparedWindow(
 
     # Setup the output directory structure based on parameter configuration
     output_folder = (
-        Path("ValidationsResults")
+        Path("AnalysisModule/ValidationsResults")
         / WINDOW_ID
         / f"P{final_summary['Total_Profit_Percent']:.2f}_SD{float(SD):.2f}_GD{float(GD):.2f}_GI{float(GI):.2f}_MINMC{int(MIN_MC)}_MAXMC{int(MAX_MC)}"
     )
@@ -345,7 +345,7 @@ _WORKER_PREPARED = None
 def _init_worker(start_date, end_date):
     """Initializer function that loads arrays via memory-mapping to share RAM across all workers."""
     global _WORKER_PREPARED
-    temp_dir = Path("TempFiles")
+    temp_dir = Path("AnalysisModule/TempFiles")
 
     # Load arrays with memory mapping ('r') so the OS shares physical RAM across processes
     timestamps = np.load(temp_dir / "timestamps.npy", mmap_mode="r")
@@ -434,7 +434,7 @@ if __name__ == "__main__":
     prepared = PrepareValidationWindow(START_DATE, END_DATE)
 
     # Save large arrays to disk once so worker processes can memory-map them efficiently
-    temp_dir = Path("TempFiles")
+    temp_dir = Path("AnalysisModule/TempFiles")
     temp_dir.mkdir(parents=True, exist_ok=True)
     np.save(temp_dir / "timestamps.npy", prepared["timestamps"])
     np.save(temp_dir / "prices.npy", prepared["prices"])
