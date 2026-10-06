@@ -161,7 +161,7 @@ cd ~/BinanceBOT
 python3 -m venv venv
 source venv/bin/activate
 pip install --upgrade pip
-pip install numpy pandas pyarrow numba asyncpg websockets requests python-dotenv tqdm matplotlib
+pip install -r requirements.txt
 
 2. Environment Configuration (.env)
 Create a .env file in the project root:
