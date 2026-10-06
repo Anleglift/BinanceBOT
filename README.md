@@ -162,15 +162,17 @@ python3 -m venv venv
 source venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
+```
 
-2. Environment Configuration (.env)
+## 2. Environment Configuration (.env)
+```bash
 Create a .env file in the project root:
 API_KEY=your_binance_api_key_here
 SECRET_KEY=your_binance_secret_key_here
 DATABASE_URL=postgresql://binance:YOUR_PASSWORD@localhost:5432/binance_bot
-
-3. Database Initialization
-Bash
+```
+## 3. Database Initialization
+```bash
 # Create database user and database
 sudo -u postgres psql -c "CREATE DATABASE binance_bot;"
 sudo -u postgres psql -c "CREATE USER binance WITH ENCRYPTED PASSWORD 'YOUR_PASSWORD';"
@@ -179,9 +181,9 @@ sudo -u postgres psql -d binance_bot -c "CREATE EXTENSION IF NOT EXISTS timescal
 
 # Initialize schema
 psql -U binance -d binance_bot -h localhost -f Database/schema.sql
-
-Operating Instructions
-
+```
+## 4. Operating Instructions
+``` bash
 ## ALL SCRIPTS NEED TO BE RUN FROM ROOT ## 
 
 1. Download Historical Data
