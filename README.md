@@ -1,4 +1,3 @@
-<pre>
 # Binance 5D Quantitative Trading Engine & Backtesting Pipeline
 
 A high-performance, end-to-end quantitative trading infrastructure built in Python, Numba, AsyncIO, and PostgreSQL/TimescaleDB. 
@@ -13,21 +12,24 @@ This repository contains a complete pipeline designed to:
 ---
 
 ## Architecture & System Overview
-
-[ Download Module ] [ Binance Vision Data ] Download & Resample (1s VWAP Parquet)  
+<pre>
+[ Download Module ] Download & Resample [ Binance Vision Data ] 
+                        (1s VWAP Parquet)  
                                 |  
                                 v  
-[ Analysis Module ] [ Strategy Search ] Numba-Accelerated Multi-Phase Grid Search (Coarse -> Detailed -> Fine Phases)  
+[ Analysis Module ] Numba-Accelerated Multi-Phase Grid Search [ Strategy Search ]  
+              (Coarse -> Detailed -> Fine Phases)  
                                 |  
                                 v  
-[ Analysis Module ] [ Density Analysis ] Peak Clustering & 5D Region Discretization  
+[ Analysis Module ] Peak Clustering & 5D Region Discretization [ Density Analysis ]
                                 |  
                                 v  
-[ Analysis Module ] [ Validation Engine ] Out-Of-Sample Memory-Mapped Backtesting  
+[ Analysis Module ] Out-Of-Sample Memory-Mapped Backtesting [ Validation Engine ]
                                 |  
                                 v  
-[ Trading Module ] [ Live Async Bot ] Binance WebSockets -> Numba Signal Processor -> Order Execution -> TimescaleDB / Systemd  
-
+[ Trading Module ] Live Binance Trading Engine/Bot [ Live Async Bot ]
+      ( Websocket -> Numba -> Order Execution -> TimescaleDB )
+</pre>
 
 ---
 
@@ -48,7 +50,7 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 ---
 
 ## Repository Structure
-
+<pre>
 ├── AnalysisModule  
 │   ├── AnalysisResults/             # Output folder for raw grid-search evaluation runs  
 │   ├── ValidationsResults/          # Output folder for out-of-sample backtest snapshots  
@@ -67,7 +69,7 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 ├── UtilityModule  
 │   ├── BestValidationParameters.py  # Ranks the best parameters after the validation phase  
 │   └── CombinationsCalculator.py    # Calculates the number of combinations for a given phase  
-
+</pre>
 
 ---
 
@@ -198,4 +200,3 @@ python AnalysisValidation.py
 Migrate the best found parameter set and start the live trading bot.
 python RealTimeStats.py
 ```
-</pre>
