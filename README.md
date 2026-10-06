@@ -1,3 +1,4 @@
+<pre>
 # Binance 5D Quantitative Trading Engine & Backtesting Pipeline
 
 A high-performance, end-to-end quantitative trading infrastructure built in Python, Numba, AsyncIO, and PostgreSQL/TimescaleDB. 
@@ -197,3 +198,4 @@ python AnalysisValidation.py
 Migrate the best found parameter set and start the live trading bot.
 python RealTimeStats.py
 ```
+</pre>
