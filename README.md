@@ -49,7 +49,7 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 ## Repository Structure
 
 ├── AnalysisModule  
-│   ├── AnalysisResults/             # Output folder for raw grid-search evaluation runs 
+│   ├── AnalysisResults/             # Output folder for raw grid-search evaluation runs  
 │   ├── ValidationsResults/          # Output folder for out-of-sample backtest snapshots  
 │   ├── TempFiles/                   # Intermediate shared memory arrays & region files  
 │   ├── FullAnalysis.py              # Strategy search pipeline & multi-phase orchestration  
