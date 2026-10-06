@@ -48,24 +48,24 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 
 ## Repository Structure
 
-├── AnalysisModule
+├── AnalysisModule  
 │   ├── AnalysisResults/             # Output folder for raw grid-search evaluation runs 
 │   ├── ValidationsResults/          # Output folder for out-of-sample backtest snapshots  
-│   ├── TempFiles/                   # Intermediate shared memory arrays & region files
+│   ├── TempFiles/                   # Intermediate shared memory arrays & region files  
 │   ├── FullAnalysis.py              # Strategy search pipeline & multi-phase orchestration  
 │   ├── HistoricalAnalysis.py        # Numba-accelerated backtesting & shared-memory engine  
 │   ├── ResultsAnalysis.py           # Density peak clustering & 5D region extraction  
 │   └── AnalysisValidation.py        # Out-of-sample memory-mapped backtesting validator   
-├── DownloadModule
+├── DownloadModule  
 │   ├── HistoricalTrades/            # Local storage for historical 1s VWAP Parquet files  
 │   └── DownloadHistoricalTrades.py  # Historical tick data downloader & VWAP aggregator  
-├── TradingModule
+├── TradingModule  
 │   ├── Database/  
-│   │   └── schema.sql               # PostgreSQL / TimescaleDB table definitions
+│   │   └── schema.sql               # PostgreSQL / TimescaleDB table definitions  
 │   └── RealTimeStats.py             # Live trading bot engine (AsyncIO + Binance WebSockets)  
-└── UtilityModule
+└── UtilityModule  
     ├── BestValidationParameters.py  # Ranks the best parameters after the validation phase  
-    └── CombinationsCalculator.py    # Calculates the number of combinations for a given phase
+    └── CombinationsCalculator.py    # Calculates the number of combinations for a given phase  
 
 
 ---
