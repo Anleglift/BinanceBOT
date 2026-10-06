@@ -13,22 +13,22 @@ This repository contains a complete pipeline designed to:
 
 ## Architecture & System Overview
 <pre>
-        [ Download Module ] Download & Resample [ Binance Vision Data ] 
-                                (1s VWAP Parquet)  
-                                        |  
-                                        v  
-        [ Analysis Module ] Numba-Accelerated Multi-Phase Grid Search [ Strategy Search ]  
-                      (Coarse -> Detailed -> Fine Phases)  
-                                        |  
-                                        v  
-        [ Analysis Module ] Peak Clustering & 5D Region Discretization [ Density Analysis ]
-                                        |  
-                                        v  
-        [ Analysis Module ] Out-Of-Sample Memory-Mapped Backtesting [ Validation Engine ]
-                                        |  
-                                        v  
-        [ Trading Module ] Live Binance Trading Engine/Bot [ Live Async Bot ]
-              ( Websocket -> Numba -> Order Execution -> TimescaleDB )
+            [ Download Module ] Download & Resample [ Binance Vision Data ] 
+                                    (1s VWAP Parquet)  
+                                            |  
+                                            v  
+            [ Analysis Module ] Numba-Accelerated Multi-Phase Grid Search [ Strategy Search ]  
+                          (Coarse -> Detailed -> Fine Phases)  
+                                            |  
+                                            v  
+            [ Analysis Module ] Peak Clustering & 5D Region Discretization [ Density Analysis ]
+                                            |  
+                                            v  
+            [ Analysis Module ] Out-Of-Sample Memory-Mapped Backtesting [ Validation Engine ]
+                                            |  
+                                            v  
+            [ Trading Module ] Live Binance Trading Engine/Bot [ Live Async Bot ]
+                  ( Websocket -> Numba -> Order Execution -> TimescaleDB )
 </pre>
 
 ---
