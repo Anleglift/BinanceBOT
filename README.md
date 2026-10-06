@@ -185,19 +185,19 @@ psql -U binance -d binance_bot -h localhost -f Database/schema.sql
 ## 4. Operating Instructions
 All scripts will need to be run from root of the repository.
 ``` bash
-1. Download Historical Data
-Fetch past historical tick data and generate 1s VWAP parquets:
+# 1. Download Historical Data
+# Fetch past historical tick data and generate 1s VWAP parquets:
 python DownloadHistoricalTrades.py
 
-2. Execute Strategy Search Pipeline
-Run the multi-phase grid search over designated rolling windows:
+# 2. Execute Strategy Search Pipeline
+# Run the multi-phase grid search over designated rolling windows:
 python FullAnalysis.py
 
-3. Run Out-of-Sample Validation
-Validate top candidate regions against unseen datasets:
+# 3. Run Out-of-Sample Validation
+# Validate top candidate regions against unseen datasets:
 python AnalysisValidation.py
 
-4. Start Live Trading Bot
-Migrate the best found parameter set and start the live trading bot.
+# 4. Start Live Trading Bot
+# Migrate the best found parameter set and start the live trading bot.
 python RealTimeStats.py
 ```
