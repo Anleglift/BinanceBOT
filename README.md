@@ -165,8 +165,8 @@ pip install -r requirements.txt
 ```
 
 ## 2. Environment Configuration (.env)
-```bash
 Create a .env file in the project root:
+```bash
 API_KEY=your_binance_api_key_here
 SECRET_KEY=your_binance_secret_key_here
 DATABASE_URL=postgresql://binance:YOUR_PASSWORD@localhost:5432/binance_bot
@@ -183,9 +183,8 @@ sudo -u postgres psql -d binance_bot -c "CREATE EXTENSION IF NOT EXISTS timescal
 psql -U binance -d binance_bot -h localhost -f Database/schema.sql
 ```
 ## 4. Operating Instructions
+All scripts will need to be run from root of the repository.
 ``` bash
-## ALL SCRIPTS NEED TO BE RUN FROM ROOT ## 
-
 1. Download Historical Data
 Fetch past historical tick data and generate 1s VWAP parquets:
 python DownloadHistoricalTrades.py
