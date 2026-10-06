@@ -63,9 +63,9 @@ The trading strategy evaluates structural price drops (dips), sudden recovery mo
 │   ├── Database/  
 │   │   └── schema.sql               # PostgreSQL / TimescaleDB table definitions  
 │   └── RealTimeStats.py             # Live trading bot engine (AsyncIO + Binance WebSockets)  
-└── UtilityModule  
-    ├── BestValidationParameters.py  # Ranks the best parameters after the validation phase  
-    └── CombinationsCalculator.py    # Calculates the number of combinations for a given phase  
+├── UtilityModule  
+│   ├── BestValidationParameters.py  # Ranks the best parameters after the validation phase  
+│   └── CombinationsCalculator.py    # Calculates the number of combinations for a given phase  
 
 
 ---
