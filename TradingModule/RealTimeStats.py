@@ -173,7 +173,6 @@ class BinanceBOT:
         self.update_queue = asyncio.Queue()
         self.database_queue = asyncio.Queue()
         self.execution_queue = asyncio.Queue()
-        self.market_seconds_queue = asyncio.Queue()
 
     def Start(self):
         asyncio.run(self.Streams())
@@ -210,7 +209,7 @@ class BinanceBOT:
 
     async def InitializeDatabase(self):
         schema = ""
-        with open("Database/schema.sql", "r") as file:
+        with open("TradingModule/Database/schema.sql", "r") as file:
             schema = file.read()
 
         rows = [
@@ -430,16 +429,6 @@ class BinanceBOT:
             for coin_id in range(self.size):
                 if data["Weights"][coin_id] > 0:
                     vwap = data["Sums"][coin_id] / data["Weights"][coin_id]
-
-                    await self.market_seconds_queue.put(
-                        (
-                            data["Time"],
-                            coin_id,
-                            vwap,
-                            data["Weights"][coin_id],
-                            data["Trades"][coin_id],
-                        )
-                    )
 
                     await self.ProcessSignal(coin_id, vwap)
 
@@ -680,21 +669,6 @@ class BinanceBOT:
                     "args": coin_data,
                 }
             )
-
-            updates = []
-            while not self.market_seconds_queue.empty():
-                try:
-                    updates.append(self.market_seconds_queue.get_nowait())
-                except asyncio.QueueEmpty:
-                    break
-
-            if updates:
-                await self.database_queue.put(
-                    {
-                        "query": f"INSERT INTO market_seconds (time, coin_id, vwap, volume, agg_trade_count) VALUES ($1, $2, $3, $4, $5)",
-                        "args": updates,
-                    }
-                )
 
     @handle_errors(func_name="MoneyRequest")
     async def MoneyRequest(self):

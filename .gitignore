@@ -183,4 +183,7 @@ cython_debug/
 AnalysisModule/TempFiles/*
 AnalysisModule/ValidationsResults/*
 AnalysisModule/AnalysisResults/*
+
 DownloadModule/HistoricalTrades/*
+
+TradingModule/HistoricalTrades/*

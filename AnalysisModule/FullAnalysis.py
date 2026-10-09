@@ -1,7 +1,12 @@
-from ResultsAnalysis import ResultBias, GetPhaseConfig
-from HistoricalAnalysis import AnalyzeWindow
-from datetime import date, timedelta
 from pathlib import Path
+import sys
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR)) if str(ROOT_DIR) not in sys.path else None
+
+from AnalysisModule.ResultsAnalysis import ResultBias, GetPhaseConfig
+from AnalysisModule.HistoricalAnalysis import AnalyzeWindow
+from datetime import date, timedelta
 import pandas as pd
 import hashlib
 import shutil
@@ -471,7 +476,8 @@ def RegionToGridBox(
 
     for lower, upper in box:
         if lower > upper:
-            raise ValueError(f"Invalid region after grid conversion: {region}")
+            print(f"Invalid region after grid conversion: {region}")
+            return None
 
     return box
 
@@ -500,6 +506,9 @@ def MakeDisjointSearchRegions(
 
     # Add each region while removing already covered space
     for box in original_boxes:
+        if box is None:
+            continue
+
         pieces = [box]
 
         # Every existing box is already disjoint.
@@ -558,7 +567,10 @@ def StartFullAnalysis(
     overlap,
     latest_window_end=DEFAULT_LATEST_WINDOW_END,
     analysis_root=DEFAULT_ANALYSIS_ROOT,
+    coarse_regions=INITIAL_REGIONS,
+    phases_to_skip=None,
     run_id=None,
+    download_module="DownloadModule",
 ):
     # Guarantees that the controller and ResultsAnalysis agree about the grid used by every phase.
     for Phase, config in PHASES.items():
@@ -621,7 +633,7 @@ def StartFullAnalysis(
         "Latest_Window_End": str(latest_window_end),
         "Window_IDs": list(window_ids),
         "Phases": PHASES,
-        "Initial_Region": INITIAL_REGIONS,
+        "Initial_Region": coarse_regions,
     }
 
     # Generates a deterministic Run_ID. (StrategySearch_ + Pipeline Version + encoding)
@@ -660,9 +672,12 @@ def StartFullAnalysis(
         )
 
     # Coarse Search Region
-    regions = [region.copy() for region in INITIAL_REGIONS]
+    regions = [region.copy() for region in coarse_regions]
 
     for Phase, phase_config in PHASES.items():
+        if phases_to_skip and Phase in phases_to_skip:
+            continue
+
         print()
         print("=" * 80)
         print(f"STARTING PHASE: {Phase}")
@@ -725,6 +740,7 @@ def StartFullAnalysis(
                     Phase,
                     batch_id,
                     analysis_root=str(run_root),
+                    download_module=download_module,
                 )
 
         # Score + Find the best next 5D regions

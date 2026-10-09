@@ -7,7 +7,9 @@ from numba import njit
 import pyarrow as pa
 import pandas as pd
 import numpy as np
+import psutil
 import heapq
+import math
 import os
 
 SYMBOLS_ID = {
@@ -563,7 +565,7 @@ def NormalizeTimestampSeries(timestamps):
     return converted.dt.tz_convert(None)
 
 
-def LoadWindowTrades(WINDOW_ID, return_timestamps=False):
+def LoadWindowTrades(WINDOW_ID, return_timestamps=False, module="DownloadModule"):
     """Load all of the trades from the given window frame."""
 
     # Parsing the Window ID and getting the start and end dates.
@@ -579,7 +581,7 @@ def LoadWindowTrades(WINDOW_ID, return_timestamps=False):
     removed_out_of_day_rows = 0
 
     while current_date <= end_date:
-        day_folder = Path("DownloadModule/HistoricalTrades") / str(current_date)
+        day_folder = Path(f"{module}/HistoricalTrades") / str(current_date)
         if not day_folder.exists():
             raise FileNotFoundError(f"Missing folder: {day_folder}")
 
@@ -690,6 +692,7 @@ def InitializeData(
     STEP,
     MC_DIV,
     WINDOW_ID,
+    DOWNLOAD_MODULE="DownloadModule",
 ):
     sudden_decrease_values = GenerateParameterValues(SD_MIN, SD_MAX, STEP)
     gradual_decrease_values = GenerateParameterValues(GD_MIN, GD_MAX, STEP)
@@ -718,7 +721,7 @@ def InitializeData(
     if not possible_combinations:
         return None, None, None
 
-    prices, coins = LoadWindowTrades(WINDOW_ID)
+    prices, coins = LoadWindowTrades(WINDOW_ID, module=DOWNLOAD_MODULE)
     return possible_combinations, prices, coins
 
 
@@ -731,6 +734,7 @@ def AnalyzeWindow(
     PHASE,
     BATCH,
     analysis_root="AnalysisResults",
+    download_module="DownloadModule",
 ):
     start = perf_counter()
     output_folder = Path(analysis_root) / FOLDER
@@ -742,7 +746,7 @@ def AnalyzeWindow(
         return
 
     possible_combinations, prices, coins = InitializeData(
-        *PARAMETERS, STEP, MC_DIV, FOLDER
+        *PARAMETERS, STEP, MC_DIV, FOLDER, DOWNLOAD_MODULE=download_module
     )
     if possible_combinations is None:
         print(f"No valid parameter combinations for {FOLDER}. Skipping analysis.")
@@ -765,11 +769,36 @@ def AnalyzeWindow(
         SHARED_SHAPES = [shared_prices.shape, shared_coins.shape]
         SHARED_DTYPES = [shared_prices.dtype, shared_coins.dtype]
 
-        CPU_COUNT = os.cpu_count() or 1
         Total = len(possible_combinations)
-        PROCESSES = min(max(1, CPU_COUNT - 2), MAX_PROCESSES, Total)
 
-        print(f"Spawned {PROCESSES} processes")
+        # 1. Proportional CPU Limit
+        cpu_count = os.cpu_count() or 1
+        # Reserve 25% of cores for OS and the live bot (minimum 2)
+        reserved_cores = max(2, int(cpu_count * 0.25))
+        max_cpu_workers = max(1, cpu_count - reserved_cores)
+
+        # 2. Available Memory Limit
+        # Estimate ~100MB overhead per Python/Numba worker process
+        estimated_worker_mb = 100
+        available_mem_mb = psutil.virtual_memory().available / (1024 * 1024)
+        # Leave a 500MB absolute safety buffer for the system
+        safe_mem_mb = max(0, available_mem_mb - 500)
+        max_mem_workers = max(1, int(safe_mem_mb // estimated_worker_mb))
+
+        # 3. Task Chunking Limit
+        # Don't spawn workers that will just sit idle because of chunk sizes
+        max_task_workers = max(1, math.ceil(Total / POOL_CHUNKSIZE))
+
+        # 4. Final Calculation
+        PROCESSES = min(
+            max_cpu_workers, max_mem_workers, max_task_workers, MAX_PROCESSES
+        )
+
+        print(
+            f"Spawned {PROCESSES} processes "
+            f"(CPU Bound: {max_cpu_workers}, Mem Bound: {max_mem_workers}, Task Bound: {max_task_workers})"
+        )
+
         UPDATE_INTERVAL = max(1, Total // 100)
         POOL_START = perf_counter()
 

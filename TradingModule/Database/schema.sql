@@ -5,29 +5,6 @@ CREATE TABLE IF NOT EXISTS coins (
     active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
--- Statistics for aggregate trades
-CREATE TABLE IF NOT EXISTS market_seconds (
-    time TIMESTAMPTZ NOT NULL,
-    coin_id SMALLINT NOT NULL REFERENCES coins(id),
-
-    vwap DOUBLE PRECISION NOT NULL,
-    volume DOUBLE PRECISION NOT NULL,
-    agg_trade_count INTEGER NOT NULL,
-
-    CHECK (volume > 0),
-    CHECK (agg_trade_count > 0),
-
-    PRIMARY KEY (time, coin_id)
-);
-
--- Transform it into a Timescale hypertable
-SELECT create_hypertable(
-    'market_seconds',
-    'time',
-    chunk_time_interval => INTERVAL '1 day',
-    if_not_exists => TRUE
-);
-
 -- current strategy configuration
 CREATE TABLE IF NOT EXISTS strategy_config (
     id BIGSERIAL PRIMARY KEY,
@@ -45,6 +22,19 @@ CREATE TABLE IF NOT EXISTS strategy_config (
     CHECK (min_mc >= 0),
     CHECK (max_mc >= min_mc),
     CHECK (starting_money > 0)
+);
+
+-- Current regime the market is in.
+CREATE TABLE IF NOT EXISTS regime (
+    job_id BIGSERIAL PRIMARY KEY,
+
+    current_regime VARCHAR(100) NOT NULL,
+
+    pro_bullish_percent DOUBLE PRECISION NOT NULL,
+    average_above_ema DOUBLE PRECISION NOT NULL,
+    average_adx DOUBLE PRECISION NOT NULL,
+
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- Last know state of each coin

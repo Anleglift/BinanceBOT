@@ -216,16 +216,16 @@ def download_symbol(symbol, start_date, end_date, OUTPUT_DIR):
     # plot_raw_trades(df, symbol, OUTPUT_DIR)
 
 
-def download_days(last_days):
+def download_days(last_days, module="DownloadModule", latest_day=LATEST_DATE):
 
     for i in range(last_days + 1):
 
         date = datetime.strptime(
-            LATEST_DATE,
+            latest_day,
             "%Y-%m-%d",
         ).date() - timedelta(days=i)
 
-        OUTPUT_DIR = f"DownloadModule/HistoricalTrades/{date}"
+        OUTPUT_DIR = f"{module}/HistoricalTrades/{date}"
 
         os.makedirs(
             OUTPUT_DIR,
