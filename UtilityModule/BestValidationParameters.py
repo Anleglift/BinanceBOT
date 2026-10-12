@@ -1,28 +1,52 @@
-from datetime import datetime, timedelta
+from datetime import datetime
+from pathlib import Path
 import pandas as pd
+import math
 
 # Comprehensive Regime-Aware Thresholds & Risk Limits
+# Comprehensive, Time-Agnostic Regime Configurations
 REGIME_CONFIGS = {
     "bullish_regime": {
-        "min_trades_per_day": 1.5,
-        "max_trades_per_day": None,  # No upper limit in bull markets
-        "max_allowed_dd": 5.0,
-        "min_sharpe": 0.1,
-        "primary_sort": "Profit_%",
+        "description": "High momentum, strong trend continuity. Prioritizes capturing upside while tolerating standard trend pullbacks.",
+        "min_trades_per_day": 1.2,
+        "max_trades_per_day": None,  # Uncapped trading frequency to ride endless runners
+        "base_max_dd": 4.5,  # Base allowed DD (%) for short testing windows
+        "dd_annual_expansion": 2.0,  # Allow an additional 2.0% DD per full year of test duration
+        "min_annual_sharpe": 1.0,  # Minimum acceptable annualized risk-adjustment
+        "max_annual_sharpe": 3.5,  # Ceiling to disqualify mathematically suspect curve-fitting
+        "rank_weights": {
+            "profit": 0.50,
+            "calmar": 0.25,
+            "sharpe": 0.25,
+        },  # Aggressive growth bias
     },
     "overheated_regime": {
-        "min_trades_per_day": 1.0,
-        "max_trades_per_day": 3.0,  # Controlled exposure in high volatility
-        "max_allowed_dd": 2.5,
-        "min_sharpe": 0.4,
-        "primary_sort": "Sharpe",
+        "description": "High volatility, blow-off tops, violent wicks. Mandates strict trade caps and supreme risk-adjusted quality.",
+        "min_trades_per_day": 0.8,
+        "max_trades_per_day": 2.5,  # Strict ceiling to prevent over-trading in wild, directionless swings
+        "base_max_dd": 2.5,  # Tight capital preservation requirement
+        "dd_annual_expansion": 1.5,
+        "min_annual_sharpe": 1.5,  # Demands a higher statistical edge to offset extreme market slippage
+        "max_annual_sharpe": 3.5,
+        "rank_weights": {
+            "profit": 0.20,
+            "calmar": 0.40,
+            "sharpe": 0.40,
+        },  # Heavy bias toward smoothness and risk-control
     },
     "stagnant_regime": {
-        "min_trades_per_day": 0.0,  # Zero minimum (allow quiet parameter sets)
-        "max_trades_per_day": 0.8,  # Strict upper cap to avoid over-trading in chop
-        "max_allowed_dd": 2.0,
-        "min_sharpe": 0.2,
-        "primary_sort": "Calmar",
+        "description": "Sideways chop, low volume, false breakouts. Capital preservation and fee avoidance is priority #1.",
+        "min_trades_per_day": 0.0,  # Welcomes patient/quiet parameter sets
+        "max_trades_per_day": 0.8,  # Chokes frequency heavily to prevent fee bleed
+        "base_max_dd": 2.0,  # Chop shouldn't cause massive drawdowns; keeps stop-losses extremely tight
+        "dd_annual_expansion": 1.0,
+        "min_annual_sharpe": 0.5,  # Relaxed floor: surviving chop with any positive edge is a structural win
+        "max_annual_sharpe": 3.0,
+        "rank_weights": {
+            "profit": 0.15,
+            "calmar": 0.50,
+            "sharpe": 0.35,
+        },  # Massive bias toward the Calmar ratio (Return vs Pain)
     },
 }
 
@@ -51,8 +75,9 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
         else float("inf")
     )
 
-    print(
-        f"Regime: {regime} | Min Trades: {min_trades:.1f} | Max Trades: {max_trades if max_trades != float('inf') else 'None'}"
+    years_count = days_count / 365.25
+    dynamic_max_dd = config["base_max_dd"] + (
+        config["dd_annual_expansion"] * years_count
     )
 
     summary_files = list(base_dir.rglob("Summary.parquet"))
@@ -72,8 +97,15 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
 
             profit = float(final_row["Total_Profit_Percent"])
             max_dd = abs(float(final_row["Max_Drawdown_Percent"]))
-            sharpe = float(final_row["Sharpe_Ratio"])
+            raw_sharpe = float(final_row["Sharpe_Ratio"])
             trades = int(final_row["Total_Trade_Count"])
+
+            # 1. Calculate the annualized frequency of trades
+            if days_count > 0 and trades > 0:
+                trades_per_year = (trades / days_count) * 365.25
+                annualized_sharpe = raw_sharpe * math.sqrt(trades_per_year)
+            else:
+                annualized_sharpe = 0.0
 
             # Calmar Ratio: Return per unit of Max Drawdown
             calmar = profit / max_dd if max_dd > 0 else (profit if profit > 0 else 0.0)
@@ -90,13 +122,14 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
                     "Profit_%": profit,
                     "Max_DD_%": max_dd,
                     "Calmar": calmar,
-                    "Sharpe": sharpe,
+                    "Sharpe": annualized_sharpe,
                     "Trades": trades,
                     "Score": 0,
                     "Folder": filepath.parent.name,
                 }
             )
-        except Exception:
+        except Exception as e:
+            print(f"While processing file {filepath}: {e}")
             continue
 
     if not records:
@@ -105,26 +138,94 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
 
     leaderboard = pd.DataFrame(records)
 
-    # 1. Apply Regime-Aware Filters (Activity Bounds + Risk Caps)
+    current_max_dd = dynamic_max_dd
+    current_min_sharpe = config["min_annual_sharpe"]
+
     filtered = leaderboard[
         (leaderboard["Trades"] >= min_trades)
         & (leaderboard["Trades"] <= max_trades)
-        & (leaderboard["Max_DD_%"] <= config["max_allowed_dd"])
-        & (leaderboard["Sharpe"] >= config["min_sharpe"])
+        & (leaderboard["Max_DD_%"] <= current_max_dd)
+        & (leaderboard["Sharpe"] >= current_min_sharpe)
+        & (leaderboard["Sharpe"] <= config["max_annual_sharpe"])
     ].copy()
 
-    if filtered.empty:
-        print(
-            f"\n[Notice] Strict filters for '{regime}' yielded 0 results. Relaxing risk bounds."
-        )
-        filtered = leaderboard[
+    relax_steps = 0
+    max_relax_steps = 40
+
+    while filtered.empty and relax_steps < max_relax_steps:
+        relax_steps += 1
+
+        # Calculate the next micro-step thresholds (5% DD expansion, 0.05 Sharpe drop)
+        next_max_dd = current_max_dd * 1.05
+        next_min_sharpe = current_min_sharpe - 0.05
+
+        # Attempt A: Relax ONLY Sharpe
+        test_sharpe = leaderboard[
             (leaderboard["Trades"] >= min_trades)
             & (leaderboard["Trades"] <= max_trades)
+            & (leaderboard["Max_DD_%"] <= current_max_dd)
+            & (leaderboard["Sharpe"] >= next_min_sharpe)
+            & (leaderboard["Sharpe"] <= config["max_annual_sharpe"])
         ].copy()
-        if filtered.empty:
-            filtered = leaderboard.copy()
 
-    # Reset index so positional loops / lookups align perfectly
+        if not test_sharpe.empty:
+            filtered = test_sharpe
+            current_min_sharpe = next_min_sharpe
+            break
+
+        # Attempt B: Relax ONLY Drawdown
+        test_dd = leaderboard[
+            (leaderboard["Trades"] >= min_trades)
+            & (leaderboard["Trades"] <= max_trades)
+            & (leaderboard["Max_DD_%"] <= next_max_dd)
+            & (leaderboard["Sharpe"] >= current_min_sharpe)
+            & (leaderboard["Sharpe"] <= config["max_annual_sharpe"])
+        ].copy()
+
+        if not test_dd.empty:
+            filtered = test_dd
+            current_max_dd = next_max_dd
+            break
+
+        # Attempt C: Relax BOTH (Only if neither worked independently)
+        test_both = leaderboard[
+            (leaderboard["Trades"] >= min_trades)
+            & (leaderboard["Trades"] <= max_trades)
+            & (leaderboard["Max_DD_%"] <= next_max_dd)
+            & (leaderboard["Sharpe"] >= next_min_sharpe)
+            & (leaderboard["Sharpe"] <= config["max_annual_sharpe"])
+        ].copy()
+
+        if not test_both.empty:
+            filtered = test_both
+            current_max_dd = next_max_dd
+            current_min_sharpe = next_min_sharpe
+            break
+
+        # Advance loop state if completely empty
+        current_max_dd = next_max_dd
+        current_min_sharpe = next_min_sharpe
+
+    if relax_steps > 0:
+        if not filtered.empty:
+            print(
+                f"\n[Notice] Strict filters yielded 0 results. Relaxed over {relax_steps} steps -> Max DD: {current_max_dd:.2f}%, Min Sharpe: {current_min_sharpe:.2f}"
+            )
+        else:
+            print(
+                f"\n[Warning] Could not find viable parameters even after maximum relaxation. Falling back to trade limits only."
+            )
+            filtered = leaderboard[
+                (leaderboard["Trades"] >= min_trades)
+                & (leaderboard["Trades"] <= max_trades)
+            ].copy()
+            if filtered.empty:
+                filtered = leaderboard.copy()
+
+    # 3. Deduplicate functionally identical parameters
+    filtered = filtered.drop_duplicates(
+        subset=["Profit_%", "Max_DD_%", "Trades"]
+    ).copy()
     filtered = filtered.reset_index(drop=True)
 
     # 2. Independent Sorts for Borda Count Ranking
@@ -143,8 +244,13 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
     calmar_ranks = {row["ID"]: idx for idx, row in filtered_calmar.iterrows()}
     sharpe_ranks = {row["ID"]: idx for idx, row in filtered_sharpe.iterrows()}
 
+    weights = config["rank_weights"]
     filtered["Score"] = filtered["ID"].apply(
-        lambda x: (profit_ranks[x] + calmar_ranks[x] + sharpe_ranks[x])
+        lambda x: (
+            (profit_ranks[x] * weights["profit"])
+            + (calmar_ranks[x] * weights["calmar"])
+            + (sharpe_ranks[x] * weights["sharpe"])
+        )
     )
 
     # Final sort by Score (descending) and Max Drawdown (ascending)
@@ -156,8 +262,12 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
     pd.set_option("display.max_columns", None)
     pd.set_option("display.width", 1000)
 
+    print(
+        f"[Info] Regime: {regime} | Min Trades: {min_trades:.1f} | Max Trades: {max_trades if max_trades != float('inf') else 'None'} | Max DD: {dynamic_max_dd}"
+    )
+
     print("\n" + "=" * 95)
-    print(f" VALIDATION LEADERBOARD [{regime.upper}] — TOP {top_n_show} PARAMETERS")
+    print(f" VALIDATION LEADERBOARD [{regime.upper()}] — TOP {top_n_show} PARAMETERS")
     print("=" * 95)
 
     display_cols = [
@@ -184,3 +294,8 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
     output_csv = base_dir / f"Validation_Leaderboard_{regime}.csv"
     filtered.to_csv(output_csv, index=False)
     print(f"\nFull ranked results saved to: {output_csv}")
+
+
+AnalyzeValidationResults(
+    Path("AnalysisModule\ValidationsResults\S2026-03-04E2026-09-06"), "stagnant_regime"
+)

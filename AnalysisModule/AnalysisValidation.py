@@ -345,7 +345,7 @@ import numpy as np
 _WORKER_PREPARED = None
 
 
-def _init_worker(start_date, end_date, module):
+def _init_worker(chunks, start_date, end_date, module):
     """Initializer function that loads arrays via memory-mapping to share RAM across all workers."""
     global _WORKER_PREPARED
     temp_dir = Path(f"{module}/TempFiles")
@@ -355,9 +355,6 @@ def _init_worker(start_date, end_date, module):
     prices = np.load(temp_dir / "prices.npy", mmap_mode="r")
     coins = np.load(temp_dir / "coins.npy", mmap_mode="r")
 
-    # Rebuild chronological chunks locally using the shared timestamps
-    chunks = BuildChronologicalChunks(timestamps, start_date, end_date)
-
     _WORKER_PREPARED = {
         "Window_ID": f"S{start_date}E{end_date}",
         "START_DATE": start_date,
@@ -365,7 +362,7 @@ def _init_worker(start_date, end_date, module):
         "timestamps": timestamps,
         "prices": prices,
         "coins": coins,
-        "chunks": chunks,
+        "chunks": chunks,  # Use the pre-computed chunks passed from the main process
     }
 
 
@@ -481,7 +478,9 @@ def RunValidationSweep(
 
     # Run the remaining validations concurrently using ProcessPoolExecutor with memory-mapped workers
     with ProcessPoolExecutor(
-        initializer=_init_worker, initargs=(START_DATE, END_DATE, MODULE)
+        initializer=_init_worker,
+        max_workers=4,
+        initargs=(prepared["chunks"], START_DATE, END_DATE, MODULE),
     ) as executor:
         futures = {
             executor.submit(_run_single_validation, task): task[0] for task in tasks
@@ -497,4 +496,10 @@ def RunValidationSweep(
 
 
 if __name__ == "__main__":
-    RunValidationSweep("2026-10-02", "2026-10-03")
+    RunValidationSweep(
+        START_DATE="2026-03-04",
+        END_DATE="2026-09-06",
+        VERIFY_FIRST_REGION=False,
+        SAVE_COIN_HISTORY=False,
+        STEP=0.05,
+    )
