@@ -5,6 +5,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT_DIR)) if str(ROOT_DIR) not in sys.path else None
 
 from dotenv import load_dotenv
+from datetime import datetime
 import pandas as pd
 import numpy as np
 import psycopg2
@@ -130,6 +131,10 @@ def evaluate_coin_market_regime(symbol):
 
 
 def detect_regime():
+    print(
+        f"############################## STARTED AT: {datetime.now()} ##############################"
+    )
+
     COINS = []
     with open("TradingModule/Jobs/coins_regimes.json", "r") as f:
         COINS = json.load(f)["bullish_regime"]["coins"].keys()

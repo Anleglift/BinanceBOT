@@ -4,15 +4,59 @@ import sys
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT_DIR)) if str(ROOT_DIR) not in sys.path else None
 
+from AnalysisModule.FullAnalysis import StartFullAnalysis, MakeDisjointSearchRegions
+from UtilityModule.BestValidationParameters import AnalyzeValidationResults
 from DownloadModule.DownloadHistoricalTrades import download_days
-from AnalysisModule.FullAnalysis import StartFullAnalysis
+from AnalysisModule.AnalysisValidation import RunValidationSweep
+from AnalysisModule.ResultsAnalysis import ResultBias
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
+import pyarrow.parquet as pq
 import psycopg2.extras
+import pandas as pd
 import psycopg2
 import os
 
 load_dotenv()
+
+
+def RefreshParametrs():
+    print(
+        f"############################## STARTED AT: {datetime.now()} ##############################"
+    )
+
+    # Download the last 30 days for a new parameter recalibration.
+    FetchLastNDays(30)
+
+    # Create the initial Detailed search region and get the current regime.
+    REGIONS = InitializeOriginalSearchRegion()
+    Regime = FetchRegime()
+
+    try:
+        # Starting the full fletched analysis.
+        # run_root, window_ids = StartFullAnalysis(
+        #     windows=1,
+        #     window_span=30,
+        #     overlap=0,
+        #     latest_window_end=FetchMaximumDay().strftime("%Y-%m-%d"),
+        #     analysis_root="TradingModule/AnalysisResults",
+        #     coarse_regions=REGIONS,
+        #     phases_to_skip=["Coarse"],
+        #     download_module="TradingModule",
+        #     regime=Regime,
+        # )
+
+        # After the validation is done we determine the results for the found ranges.
+        # RunFinalValidations(run_root, window_ids)
+
+        window_ids = ["S2026-09-11E2026-10-10"]
+        # Determine the best parameter set out of all the validated parameters.
+        AnalyzeValidationResults(
+            Path(f"TradingModule/ValidationsResults/{window_ids[0]}"), Regime
+        )
+
+    except Exception as e:
+        print(f"No new parameters could be determined: {e}. Sticking with the old ones")
 
 
 def FetchLastNDays(n):
@@ -43,9 +87,7 @@ def FetchLastNDays(n):
     )
 
 
-def RefreshParametrs():
-    FetchLastNDays(14)
-
+def FetchMaximumDay():
     maximum_dir = ""
     for root, dirs, files in os.walk("TradingModule/HistoricalTrades"):
         for dir in dirs:
@@ -56,6 +98,24 @@ def RefreshParametrs():
             elif converted_dir > maximum_dir:
                 maximum_dir = converted_dir
 
+    return maximum_dir
+
+
+def FetchRegime():
+    regime = "bullish_regime"
+    database_url = os.getenv("DATABASE_URL")
+    with psycopg2.connect(
+        database_url, cursor_factory=psycopg2.extras.RealDictCursor
+    ) as conn:
+        with conn.cursor() as con:
+            con.execute(
+                "SELECT * FROM regime WHERE job_id = (SELECT MAX(job_id) FROM regime)"
+            )
+            regime = con.fetchone()["current_regime"]
+    return regime
+
+
+def InitializeOriginalSearchRegion():
     database_url = os.getenv("DATABASE_URL")
     with psycopg2.connect(
         database_url, cursor_factory=psycopg2.extras.RealDictCursor
@@ -96,29 +156,71 @@ def RefreshParametrs():
     REGIONS = [
         {
             "Region": 0,
-            "SD_Min": min_sd,
-            "SD_Max": max_sd,
-            "GD_Min": min_gd,
-            "GD_Max": max_gd,
-            "GI_Min": min_gi,
-            "GI_Max": max_gi,
-            "MIN_MC_Min": min_min_mc,
-            "MIN_MC_Max": max_min_mc,
-            "MAX_MC_Min": min_max_mc,
-            "MAX_MC_Max": max_max_mc,
+            "SD_MIN": min_sd,
+            "SD_MAX": max_sd,
+            "GD_MIN": min_gd,
+            "GD_MAX": max_gd,
+            "GI_MIN": min_gi,
+            "GI_MAX": max_gi,
+            "MIN_MC_MIN": min_min_mc,
+            "MIN_MC_MAX": max_min_mc,
+            "MAX_MC_MIN": min_max_mc,
+            "MAX_MC_MAX": max_max_mc,
         },
     ]
 
-    StartFullAnalysis(
-        windows=1,
-        window_span=14,
-        overlap=0,
-        latest_window_end=maximum_dir.strftime("%Y-%m-%d"),
-        analysis_root="TradingModule/AnalysisResults",
-        coarse_regions=REGIONS,
-        phases_to_skip=["Coarse"],
-        download_module="TradingModule",
+    return REGIONS
+
+
+def RunFinalValidations(run_root, window_ids):
+    regions = MakeDisjointSearchRegions(
+        ResultBias("Fine", 10, run_root, window_ids), "Fine"
     )
+
+    if len(regions) == 0:
+        raise RuntimeError(f"No searchable regions remained for phase Fine.")
+
+    # Save searchable regions to separate file
+    output = Path(run_root) / f"Final_ActualSearchRegions.parquet"
+    pd.DataFrame(regions).to_parquet(
+        output,
+        index=False,
+    )
+
+    for window_id in window_ids:
+        START_DATE = str(str(window_id).split("S")[1]).split("E")[0]
+        END_DATE = str(window_id).split("E")[1]
+
+        RunValidationSweep(
+            START_DATE,
+            END_DATE,
+            Path(output),
+            False,
+            "TradingModule",
+            False,
+            "Fine",
+            1,
+            0.05,
+        )
+
+
+def InsertNewStrategy(REGIONS):
+    database_url = os.getenv("DATABASE_URL")
+    with psycopg2.connect(
+        database_url, cursor_factory=psycopg2.extras.RealDictCursor
+    ) as conn:
+        with conn.cursor() as con:
+            con.execute(
+                "INSERT INTO strategy_config (sd, gi, gd, min_mc, max_mc, starting_money) VALUES ($1, $2, $3, $4, $5, $6)",
+                *(
+                    REGIONS["SD"],
+                    REGIONS["GI"],
+                    REGIONS["GD"],
+                    REGIONS["MIN_MC"],
+                    REGIONS["MAX_MC"],
+                    500,
+                ),
+            )
 
 
 if __name__ == "__main__":

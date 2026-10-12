@@ -187,3 +187,8 @@ AnalysisModule/AnalysisResults/*
 DownloadModule/HistoricalTrades/*
 
 TradingModule/HistoricalTrades/*
+TradingModule/TempFiles/*
+TradingModule/ValidationsResults/*
+TradingModule/AnalysisResults/*
+
+*.log

@@ -8,6 +8,7 @@ import pyarrow as pa
 import pandas as pd
 import numpy as np
 import psutil
+import atexit
 import heapq
 import math
 import os
@@ -465,15 +466,24 @@ def WorkerWrapper(args):
     return AnalyzeHistoricalTrades(*args)
 
 
+def CleanupWorker():
+    global PRICES_SHM, COINS_SHM
+    if PRICES_SHM is not None:
+        PRICES_SHM.close()
+    if COINS_SHM is not None:
+        COINS_SHM.close()
+
+
 def InitializeWorker(shared_names, shapes, dtypes):
-    """Pool workers automatic initializer."""
-    global WORKER_PRICES_TRADES, PRICES_SHM
+    global WORKER_PRICES_TRADES, PRICES_SHM, WORKER_COINS_TRADES, COINS_SHM
     PRICES_SHM = shared_memory.SharedMemory(name=shared_names[0])
     WORKER_PRICES_TRADES = np.ndarray(shapes[0], dtype=dtypes[0], buffer=PRICES_SHM.buf)
 
-    global WORKER_COINS_TRADES, COINS_SHM
     COINS_SHM = shared_memory.SharedMemory(name=shared_names[1])
     WORKER_COINS_TRADES = np.ndarray(shapes[1], dtype=dtypes[1], buffer=COINS_SHM.buf)
+
+    # Automatically close shared memory buffers when worker process terminates
+    atexit.register(CleanupWorker)
 
 
 def DetectTimestampUnit(values):

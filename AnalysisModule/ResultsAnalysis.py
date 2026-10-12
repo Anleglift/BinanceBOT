@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import product
 import pyarrow.parquet as pq
 from pathlib import Path
@@ -32,11 +32,33 @@ GRID_COLUMNS = ["_SD_GRID", "_GD_GRID", "_GI_GRID", "_MIN_MC_GRID", "_MAX_MC_GRI
 PARAMETER_LIMITS = {
     "SD": (0.0, 10.0),
     "GD": (0.0, 10.0),
-    "GI": (0.0, 10.0),
+    "GI": (0.0, 15.0),
     "MIN_MC": (0, 30),
     "MAX_MC": (0, 30),
 }
 REGION_PADDING_CELLS = 1
+
+# Regime-Aware Threshold Configurations
+REGIME_THRESHOLDS = {
+    "bullish_regime": {
+        "min_trades_per_day": 1.5,
+        "min_profit_threshold": 0.0,
+        "decay_exponent": 1.0,  # Standard linear frequency decay
+        "min_core_points": 3,  # Standard density requirements
+    },
+    "stagnant_regime": {
+        "min_trades_per_day": 0.3,  # Relaxed: market lacks volatility for frequent setups
+        "min_profit_threshold": -0.5,  # Permits mild drawdown strategies that preserve capital in chop
+        "decay_exponent": 0.5,  # Very gentle penalty for low trade counts
+        "min_core_points": 2,  # Lower density threshold to catch emerging clusters
+    },
+    "overheated_regime": {
+        "min_trades_per_day": 1.0,
+        "min_profit_threshold": 0.5,  # Higher profit buffer to cover dynamic slippage & wicks
+        "decay_exponent": 2.0,  # Steeper penalty for slow strategies in high-volatility environments
+        "min_core_points": 4,  # Higher cluster agreement required before capital allocation
+    },
+}
 
 
 def GetPhaseConfig(Phase):
@@ -400,29 +422,25 @@ def FindPromisingRegions5D(strategies, Phase, top_n=10):
     return regions.head(top_n).copy() if len(regions) > 0 else pd.DataFrame()
 
 
-def ScoreStrategies(grouped, min_trades_per_day=1.5, days_in_window=180):
-    """Score strategies based on the product of Sharpe Ratio, Calmar Ration and Evidence."""
+def ScoreStrategies(grouped, regime="bullish_regime", days_in_window=180):
+    """Scores strategies dynamically using regime-specific trade frequency and decay rules."""
+
+    config = REGIME_THRESHOLDS.get(regime, REGIME_THRESHOLDS["bullish_regime"])
+    min_trades_per_day = config["min_trades_per_day"]
+    decay_exponent = config["decay_exponent"]
 
     grouped = grouped.copy()
-
-    # Get rid of strategies that have less than an set ammount of average trades.
     min_required_trades = min_trades_per_day * days_in_window
-    valid_trades = grouped["Mean_Trade_Count"] > min_required_trades
-
-    print(
-        len([x for x in valid_trades if x]),
-        min_required_trades,
-        min_trades_per_day,
-        days_in_window,
-    )
 
     grouped["Evidence"] = np.sqrt(grouped["Winner_Rate"].clip(0.0, 1.0))
-    grouped["Strategy_Score"] = (
-        grouped["Mean_Sharpe"] * grouped["Mean_Calmar"] * grouped["Evidence"]
-    )
+    base_score = grouped["Mean_Sharpe"] * grouped["Mean_Calmar"] * grouped["Evidence"]
 
-    # Non valid trades get strategy score defaulted to 0.
-    grouped.loc[~valid_trades, "Strategy_Score"] = 0.0
+    # Frequency penalty scaled by regime-specific decay exponent
+    trade_ratio = (grouped["Mean_Trade_Count"] / min_required_trades).clip(upper=1.0)
+    trade_multiplier = trade_ratio**decay_exponent
+
+    grouped["Strategy_Score"] = base_score * trade_multiplier
+
     return grouped
 
 
@@ -481,7 +499,8 @@ def LoadPhaseResults(
     allowed_windows = {str(window) for window in window_ids} if window_ids else None
 
     # Getting all of the data from adequate .parquet files.
-    all_results, tested_windows, days_in_window = [], set(), 0
+    all_results, tested_windows = [], set()
+    total_unique_days = set()
     for path in analysis_root.rglob("*.parquet"):
         if not phase_pattern.match(path.name):
             continue
@@ -493,7 +512,11 @@ def LoadPhaseResults(
         start_date = datetime.strptime(window_id[1:11], "%Y-%m-%d")
         end_date = datetime.strptime(window_id[12:22], "%Y-%m-%d")
 
-        days_in_window = (end_date - start_date).days + 1
+        # Track distinct calendar days
+        curr = start_date
+        while curr <= end_date:
+            total_unique_days.add(curr)
+            curr += timedelta(days=1)
 
         tested_windows.add(window_id)
         data = pq.read_table(path).to_pandas()
@@ -504,6 +527,8 @@ def LoadPhaseResults(
 
     if not all_results:
         raise ValueError(f"No {Phase} result files found.")
+
+    days_in_window = len(total_unique_days)
     return pd.concat(all_results, ignore_index=True), tested_windows, days_in_window
 
 
@@ -513,6 +538,7 @@ def ResultBias(
     analysis_root="AnalysisModule/AnalysisResults",
     window_ids=None,
     region_padding_cells=REGION_PADDING_CELLS,
+    regime="bullish_regime",
 ):
     df, tested_windows, days_count = LoadPhaseResults(
         Phase=Phase, analysis_root=analysis_root, window_ids=window_ids
@@ -525,19 +551,23 @@ def ResultBias(
         "Total_Trade_Count",
     ]
     for column in numeric_columns:
-        # Making sure all of the collumns are numeric, no strings.
         df[column] = pd.to_numeric(df[column], errors="coerce")
 
-    # Dropping all of the data that does not belong to the wanted collumns and does not meet the requirments.
+    regime_cfg = REGIME_THRESHOLDS.get(regime, REGIME_THRESHOLDS["bullish_regime"])
+    min_profit = regime_cfg["min_profit_threshold"]
+
+    # Filter invalid strategies using the regime's profit floor
     df = df.dropna(subset=[*numeric_columns, "Window_ID"]).copy()
-    df = df[(df["MIN_MC"] <= df["MAX_MC"]) & (df["Average_Profit"] > 0.0)].copy()
+    df = df[
+        (df["MIN_MC"] <= df["MAX_MC"]) & (df["Average_Profit"] >= min_profit)
+    ].copy()
 
     df = DeduplicateWindowStrategies(df, Phase)
 
-    # Score and store strategies.
+    # Score using regime-aware trade decay
     grouped = ScoreStrategies(
         GroupStrategies(df, len(tested_windows)),
-        min_trades_per_day=1.5,
+        regime=regime,
         days_in_window=days_count,
     )
     grouped = grouped.sort_values(
@@ -549,14 +579,13 @@ def ResultBias(
         return []
     regions = AddNextPhaseBounds(regions, Phase, region_padding_cells)
 
-    # Save the regions to a separate file.
+    # Save region files
     temp_folder = Path("AnalysisModule/TempFiles")
     temp_folder.mkdir(parents=True, exist_ok=True)
     regions.to_parquet(temp_folder / f"{Phase}_PromisingRegions5D.parquet", index=False)
 
-    # We return only the padded regions to continue our analysis.
-    rename_map = {f"NEXT_{k}_MIN": f"{k}_Min" for k in STRATEGY_COLUMNS}
-    rename_map.update({f"NEXT_{k}_MAX": f"{k}_Max" for k in STRATEGY_COLUMNS})
+    rename_map = {f"NEXT_{k}_MIN": f"{k}_MIN" for k in STRATEGY_COLUMNS}
+    rename_map.update({f"NEXT_{k}_MAX": f"{k}_MAX" for k in STRATEGY_COLUMNS})
     return (
         regions[["Region"] + list(rename_map.keys())]
         .rename(columns=rename_map)
@@ -565,4 +594,4 @@ def ResultBias(
 
 
 if __name__ == "__main__":
-    ResultBias("Fine", 10)
+    ResultBias("Detailed", 10, analysis_root="TradingModule/AnalysisResults")
