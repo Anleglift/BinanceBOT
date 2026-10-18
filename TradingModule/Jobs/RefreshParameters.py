@@ -11,7 +11,6 @@ from AnalysisModule.AnalysisValidation import RunValidationSweep
 from AnalysisModule.ResultsAnalysis import ResultBias
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
-import pyarrow.parquet as pq
 import psycopg2.extras
 import pandas as pd
 import psycopg2
@@ -20,7 +19,7 @@ import os
 load_dotenv()
 
 
-def RefreshParametrs():
+def RefreshParameters():
     print(
         f"############################## STARTED AT: {datetime.now()} ##############################"
     )
@@ -34,25 +33,35 @@ def RefreshParametrs():
 
     try:
         # Starting the full fletched analysis.
-        # run_root, window_ids = StartFullAnalysis(
-        #     windows=1,
-        #     window_span=30,
-        #     overlap=0,
-        #     latest_window_end=FetchMaximumDay().strftime("%Y-%m-%d"),
-        #     analysis_root="TradingModule/AnalysisResults",
-        #     coarse_regions=REGIONS,
-        #     phases_to_skip=["Coarse"],
-        #     download_module="TradingModule",
-        #     regime=Regime,
-        # )
+        run_root, window_ids = StartFullAnalysis(
+            windows=1,
+            window_span=30,
+            overlap=0,
+            latest_window_end=FetchMaximumDay().strftime("%Y-%m-%d"),
+            analysis_root="TradingModule/AnalysisResults",
+            coarse_regions=REGIONS,
+            phases_to_skip=["Coarse"],
+            download_module="TradingModule",
+            regime=Regime,
+        )
 
         # After the validation is done we determine the results for the found ranges.
-        # RunFinalValidations(run_root, window_ids)
+        RunFinalValidations(run_root, window_ids)
 
-        window_ids = ["S2026-09-11E2026-10-10"]
         # Determine the best parameter set out of all the validated parameters.
-        AnalyzeValidationResults(
-            Path(f"TradingModule/ValidationsResults/{window_ids[0]}"), Regime
+        ValidationPath = Path(f"TradingModule/ValidationsResults/{window_ids[0]}")
+
+        AnalyzeValidationResults(ValidationPath, Regime)
+        for root, dirs, files in os.walk(ValidationPath):
+            for dir in dirs.copy():
+                os.remove(f"{root}/{dir}/Summary.parquet")
+                os.rmdir(f"{root}/{dir}")
+
+        # Insert the best strategy into the database.
+        InsertNewStrategy(
+            Path(
+                f"TradingModule/ValidationsResults/{window_ids[0]}/Validation_Leaderboard_{Regime}.csv"
+            )
         )
 
     except Exception as e:
@@ -68,10 +77,9 @@ def FetchLastNDays(n):
         days.append(yesterday)
         yesterday -= timedelta(days=1)
 
-    print(days)
     if os.path.exists("TradingModule/HistoricalTrades"):
         for root, dirs, files in os.walk("TradingModule/HistoricalTrades"):
-            for dir in dirs:
+            for dir in dirs.copy():
                 dir_to_check = datetime.date(datetime.strptime(dir, "%Y-%m-%d"))
                 if dir_to_check not in days:
                     print(f"REMOVING SUBDIRECTORY: {dir}")
@@ -91,13 +99,12 @@ def FetchMaximumDay():
     maximum_dir = ""
     for root, dirs, files in os.walk("TradingModule/HistoricalTrades"):
         for dir in dirs:
-            converted_dir = datetime.strptime(dir, "%Y-%m-%d")
-
-            if maximum_dir == "":
-                maximum_dir = converted_dir
-            elif converted_dir > maximum_dir:
-                maximum_dir = converted_dir
-
+            try:
+                converted_dir = datetime.strptime(dir, "%Y-%m-%d")
+                if maximum_dir == "" or converted_dir > maximum_dir:
+                    maximum_dir = converted_dir
+            except:
+                continue
     return maximum_dir
 
 
@@ -204,24 +211,29 @@ def RunFinalValidations(run_root, window_ids):
         )
 
 
-def InsertNewStrategy(REGIONS):
+def InsertNewStrategy(CSV):
+    df = pd.read_csv(CSV)
+
+    new_parameters = (
+        float(df["SD"].iloc[0]),
+        float(df["GI"].iloc[0]),
+        float(df["GD"].iloc[0]),
+        int(df["MIN_MC"].iloc[0]),
+        int(df["MAX_MC"].iloc[0]),
+        500.0,
+    )
+
+    print(new_parameters)
     database_url = os.getenv("DATABASE_URL")
     with psycopg2.connect(
         database_url, cursor_factory=psycopg2.extras.RealDictCursor
     ) as conn:
         with conn.cursor() as con:
             con.execute(
-                "INSERT INTO strategy_config (sd, gi, gd, min_mc, max_mc, starting_money) VALUES ($1, $2, $3, $4, $5, $6)",
-                *(
-                    REGIONS["SD"],
-                    REGIONS["GI"],
-                    REGIONS["GD"],
-                    REGIONS["MIN_MC"],
-                    REGIONS["MAX_MC"],
-                    500,
-                ),
+                "INSERT INTO strategy_config (sd, gi, gd, min_mc, max_mc, starting_money) VALUES (%s, %s, %s, %s, %s, %s)",
+                new_parameters,
             )
 
 
 if __name__ == "__main__":
-    RefreshParametrs()
+    RefreshParameters()

@@ -108,26 +108,23 @@ def evaluate_coin_market_regime(symbol):
     df = calculate_ema(df, period=50)
     df = calculate_adx(df, period=14)
 
-    latest = df.iloc[-1]
-    current_price = latest["close"]
-    ema_50 = latest["EMA_50"]
-    current_adx = latest["adx"]
+    last_5_days = df.iloc[-5:]
+    daily_results = []
 
-    # Define Regime Conditions
-    is_above_ema = current_price > ema_50
-    is_trending = current_adx >= 22
-    is_stagnant = current_adx < 18
+    for _, row in last_5_days.iterrows():
+        is_above_ema = row["close"] > row["EMA_50"]
+        is_trending = row["adx"] >= 25
+        is_bullish_momentum = row["plus_di"] > row["minus_di"]
+        is_bearish_momentum = row["minus_di"] > row["plus_di"]
 
-    print(
-        f"Current {symbol} Price: {current_price} | 50 EMA: {ema_50} | ADX: {current_adx:.2f}"
-    )
+        if is_above_ema and is_trending and is_bullish_momentum:
+            daily_results.append((1, 0, int(is_above_ema), row["adx"]))
+        elif not is_above_ema and is_trending and is_bearish_momentum:
+            daily_results.append((0, 1, int(is_above_ema), row["adx"]))
+        else:
+            daily_results.append((0, 0, int(is_above_ema), row["adx"]))
 
-    if is_above_ema and is_trending:
-        return 1, is_above_ema, current_adx
-    elif is_stagnant or not is_above_ema:
-        return 0, is_above_ema, current_adx
-    else:
-        return 0, is_above_ema, current_adx
+    return daily_results
 
 
 def detect_regime():
@@ -135,49 +132,80 @@ def detect_regime():
         f"############################## STARTED AT: {datetime.now()} ##############################"
     )
 
-    COINS = []
     with open("TradingModule/Jobs/coins_regimes.json", "r") as f:
-        COINS = json.load(f)["bullish_regime"]["coins"].keys()
+        COINS = list(json.load(f)["bullish_regime"]["coins"].keys())
 
-    total_pro_bullish = 0
-    total_above_ema = 0
-    total_adx = 0
+    # Initialize tracking dictionaries for the last 5 days
+    daily_totals = [
+        {"bullish": 0, "bearish": 0, "above_ema": 0, "adx": 0.0} for _ in range(5)
+    ]
 
     for coin in COINS:
-        pro_bullish, above_ema, adx = evaluate_coin_market_regime(coin)
+        coin_results = evaluate_coin_market_regime(coin)
+        for i in range(5):
+            daily_totals[i]["bullish"] += coin_results[i][0]
+            daily_totals[i]["bearish"] += coin_results[i][1]
+            daily_totals[i]["above_ema"] += coin_results[i][2]
+            daily_totals[i]["adx"] += coin_results[i][3]
 
-        total_pro_bullish += pro_bullish
-        total_above_ema += int(above_ema)
-        total_adx += adx
+    print(daily_totals)
 
-    # Calculate exact breadth percentage
-    bullish_percentage = float((total_pro_bullish / len(COINS)) * 100.0)
-    average_above_ema = float(total_above_ema / len(COINS) * 100)
-    average_adx = float(total_adx / len(COINS))
+    coin_count = len(COINS)
+    raw_regimes_history = []
 
-    print(
-        f"\nMarket Statistics:\nPro Bullish: {bullish_percentage:.2f}%\nAverage Above EMA: {average_above_ema:.2f}%\nAverage ADX: {average_adx:.2f}\n"
-    )
+    # Calculate the raw breadth regime for each of the 5 days
+    for day in daily_totals:
+        bull_pct = (day["bullish"] / coin_count) * 100.0
+        bear_pct = (day["bearish"] / coin_count) * 100.0
 
-    regime = "stagnant_regime"
-    if bullish_percentage >= 95.0:
-        regime = "overheated_regime"
-    elif bullish_percentage >= 60.0:
-        regime = "bullish_regime"
+        if bull_pct >= 95.0:
+            raw_regimes_history.append("overheated_regime")
+        elif bull_pct >= 60.0:
+            raw_regimes_history.append("bullish_regime")
+        elif bear_pct >= 60.0:
+            raw_regimes_history.append("bearish_regime")
+        else:
+            raw_regimes_history.append("stagnant_regime")
+
+    confirmed_state = "stagnant_regime"
+    for i in range(2, 5):
+        current_raw = raw_regimes_history[i]
+        prev_1 = raw_regimes_history[i - 1]
+        prev_2 = raw_regimes_history[i - 2]
+
+        # Rule 1: Upgrade requires 3 consecutive days of agreement
+        if current_raw in ["bullish_regime", "bearish_regime", "overheated_regime"]:
+            if current_raw == prev_1 and current_raw == prev_2:
+                confirmed_state = current_raw
+
+        # Rule 2: Downgrade to stagnant is forgiving (requires only 2 days of break)
+        elif current_raw == "stagnant_regime":
+            if prev_1 == "stagnant_regime":
+                confirmed_state = "stagnant_regime"
+
+    # Today's final metrics for the database insert
+    today_bull_pct = (daily_totals[4]["bullish"] / coin_count) * 100.0
+    today_bear_pct = (daily_totals[4]["bearish"] / coin_count) * 100.0
+    today_ema_pct = (daily_totals[4]["above_ema"] / coin_count) * 100.0
+    today_avg_adx = daily_totals[4]["adx"] / coin_count
+
+    print(f"\nFinal State Machine Output: {confirmed_state}")
+    print(f"Raw 5-Day History: {raw_regimes_history}\n")
 
     database_url = os.getenv("DATABASE_URL")
     with psycopg2.connect(database_url) as conn:
         with conn.cursor() as con:
             con.execute(
-                "INSERT INTO regime (current_regime, pro_bullish_percent, average_above_ema, average_adx) VALUES (%s, %s, %s, %s)",
+                "INSERT INTO regime (current_regime, pro_bullish_percent, pro_bearish_percent, average_above_ema, average_adx) VALUES (%s, %s, %s, %s, %s)",
                 (
-                    regime,
-                    bullish_percentage,
-                    average_above_ema,
-                    average_adx,
+                    confirmed_state,
+                    today_bull_pct,
+                    today_bear_pct,
+                    today_ema_pct,
+                    today_avg_adx,
                 ),
             )
 
 
 if __name__ == "__main__":
-    detected_regime = detect_regime()
+    detect_regime()

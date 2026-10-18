@@ -88,7 +88,6 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
     records = []
     for i, filepath in enumerate(summary_files):
         try:
-            print(f"Currently on: {i}/{len(summary_files)}")
             df = pd.read_parquet(filepath)
             if df.empty:
                 continue
@@ -288,14 +287,7 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
         .head(top_n_show)
         .to_string(index=True, float_format=lambda x: f"{x:.2f}")
     )
-    print("=" * 95)
 
     # Save complete sorted list to CSV
     output_csv = base_dir / f"Validation_Leaderboard_{regime}.csv"
     filtered.to_csv(output_csv, index=False)
-    print(f"\nFull ranked results saved to: {output_csv}")
-
-
-AnalyzeValidationResults(
-    Path("AnalysisModule\ValidationsResults\S2026-03-04E2026-09-06"), "stagnant_regime"
-)

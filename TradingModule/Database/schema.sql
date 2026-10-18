@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS regime (
     current_regime VARCHAR(100) NOT NULL,
 
     pro_bullish_percent DOUBLE PRECISION NOT NULL,
+    pro_bearish_percent DOUBLE PRECISION NOT NULL,
     average_above_ema DOUBLE PRECISION NOT NULL,
     average_adx DOUBLE PRECISION NOT NULL,
 
