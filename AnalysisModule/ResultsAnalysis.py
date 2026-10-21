@@ -4,6 +4,7 @@ import pyarrow.parquet as pq
 from pathlib import Path
 import pandas as pd
 import numpy as np
+import json
 import re
 
 PHASE_CONFIG = {
@@ -30,35 +31,16 @@ PHASE_CONFIG = {
 STRATEGY_COLUMNS = ["SD", "GD", "GI", "MIN_MC", "MAX_MC"]
 GRID_COLUMNS = ["_SD_GRID", "_GD_GRID", "_GI_GRID", "_MIN_MC_GRID", "_MAX_MC_GRID"]
 PARAMETER_LIMITS = {
-    "SD": (0.0, 10.0),
-    "GD": (0.0, 10.0),
-    "GI": (0.0, 15.0),
+    "SD": (0.0, 99.0),
+    "GD": (0.0, 99.0),
+    "GI": (0.0, 99.0),
     "MIN_MC": (0, 30),
     "MAX_MC": (0, 30),
 }
 REGION_PADDING_CELLS = 1
 
-# Regime-Aware Threshold Configurations
-REGIME_THRESHOLDS = {
-    "bullish_regime": {
-        "min_trades_per_day": 1.5,
-        "min_profit_threshold": 0.0,
-        "decay_exponent": 1.0,  # Standard linear frequency decay
-        "min_core_points": 3,  # Standard density requirements
-    },
-    "stagnant_regime": {
-        "min_trades_per_day": 0.3,  # Relaxed: market lacks volatility for frequent setups
-        "min_profit_threshold": -0.5,  # Permits mild drawdown strategies that preserve capital in chop
-        "decay_exponent": 0.5,  # Very gentle penalty for low trade counts
-        "min_core_points": 2,  # Lower density threshold to catch emerging clusters
-    },
-    "overheated_regime": {
-        "min_trades_per_day": 1.0,
-        "min_profit_threshold": 0.5,  # Higher profit buffer to cover dynamic slippage & wicks
-        "decay_exponent": 2.0,  # Steeper penalty for slow strategies in high-volatility environments
-        "min_core_points": 4,  # Higher cluster agreement required before capital allocation
-    },
-}
+with open("TradingModule/Jobs/coins_regimes.json", "r") as f:
+    REGIME_THRESHOLDS = json.load(f)
 
 
 def GetPhaseConfig(Phase):

@@ -1,128 +1,546 @@
 {
+    "bearish_regime": {
+        "description": "Macro downtrend and cascading liquidations. Restricts trading almost entirely, focusing capital exclusively on blue-chip majors to capture extreme, generational panic dips while keeping cash as the primary asset.",
+        "active_allocation_percentage_of_free_capital": 20.0,
+        "coins": {
+            "BTCUSDT": {
+                "id": 0,
+                "active": true
+            },
+            "ETHUSDT": {
+                "id": 1,
+                "active": true
+            },
+            "BNBUSDT": {
+                "id": 2,
+                "active": false
+            },
+            "XRPUSDT": {
+                "id": 3,
+                "active": false
+            },
+            "LTCUSDT": {
+                "id": 4,
+                "active": false
+            },
+            "SOLUSDT": {
+                "id": 5,
+                "active": false
+            },
+            "AVAXUSDT": {
+                "id": 6,
+                "active": false
+            },
+            "LINKUSDT": {
+                "id": 7,
+                "active": false
+            },
+            "ADAUSDT": {
+                "id": 8,
+                "active": false
+            },
+            "DOTUSDT": {
+                "id": 9,
+                "active": false
+            },
+            "NEARUSDT": {
+                "id": 10,
+                "active": false
+            },
+            "UNIUSDT": {
+                "id": 11,
+                "active": false
+            },
+            "AAVEUSDT": {
+                "id": 12,
+                "active": false
+            },
+            "SUIUSDT": {
+                "id": 13,
+                "active": false
+            },
+            "APTUSDT": {
+                "id": 14,
+                "active": false
+            },
+            "DOGEUSDT": {
+                "id": 15,
+                "active": false
+            },
+            "SHIBUSDT": {
+                "id": 16,
+                "active": false
+            },
+            "PEPEUSDT": {
+                "id": 17,
+                "active": false
+            },
+            "WIFUSDT": {
+                "id": 18,
+                "active": false
+            },
+            "BONKUSDT": {
+                "id": 19,
+                "active": false
+            },
+            "FLOKIUSDT": {
+                "id": 20,
+                "active": false
+            },
+            "ORDIUSDT": {
+                "id": 21,
+                "active": false
+            },
+            "JUPUSDT": {
+                "id": 22,
+                "active": false
+            },
+            "ENAUSDT": {
+                "id": 23,
+                "active": false
+            },
+            "PENDLEUSDT": {
+                "id": 24,
+                "active": false
+            },
+            "WLDUSDT": {
+                "id": 25,
+                "active": false
+            },
+            "TAOUSDT": {
+                "id": 26,
+                "active": false
+            },
+            "RUNEUSDT": {
+                "id": 27,
+                "active": false
+            },
+            "INJUSDT": {
+                "id": 28,
+                "active": false
+            }
+        },
+        "min_trades_per_day": 0.0,
+        "max_trades_per_day": 0.2,
+        "base_max_dd": 1.5,
+        "dd_annual_expansion": 0.5,
+        "min_annual_sharpe": 1.5,
+        "max_annual_sharpe": 4.0,
+        "rank_weights": {
+            "profit": 0.05,
+            "calmar": 0.6,
+            "sharpe": 0.35
+        },
+        "min_profit_threshold": 0.0,
+        "decay_exponent": 0.5,
+        "min_core_points": 5
+    },
     "stagnant_regime": {
         "description": "Defensive capital preservation. Focuses on deep-liquidity majors with minimal round-trip slippage. Memes and high-beta alts act purely as observers.",
         "active_allocation_percentage_of_free_capital": 60.0,
         "coins": {
-            "BTCUSDT": { "active": true, "allocation_weight": 0.125 },
-            "ETHUSDT": { "active": true, "allocation_weight": 0.125 },
-            "BNBUSDT": { "active": true, "allocation_weight": 0.125 },
-            "XRPUSDT": { "active": true, "allocation_weight": 0.125 },
-            "LTCUSDT": { "active": true, "allocation_weight": 0.125 },
-            "SOLUSDT": { "active": true, "allocation_weight": 0.125 },
-            "AVAXUSDT": { "active": true, "allocation_weight": 0.125 },
-            "LINKUSDT": { "active": true, "allocation_weight": 0.125 },
-            "ADAUSDT": { "active": false, "allocation_weight": 0.0 },
-            "DOTUSDT": { "active": false, "allocation_weight": 0.0 },
-            "NEARUSDT": { "active": false, "allocation_weight": 0.0 },
-            "UNIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "AAVEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "SUIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "APTUSDT": { "active": false, "allocation_weight": 0.0 },
-            "DOGEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "SHIBUSDT": { "active": false, "allocation_weight": 0.0 },
-            "PEPEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "WIFUSDT": { "active": false, "allocation_weight": 0.0 },
-            "BONKUSDT": { "active": false, "allocation_weight": 0.0 },
-            "FLOKIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "ORDIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "JUPUSDT": { "active": false, "allocation_weight": 0.0 },
-            "ENAUSDT": { "active": false, "allocation_weight": 0.0 },
-            "PENDLEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "WLDUSDT": { "active": false, "allocation_weight": 0.0 },
-            "TAOUSDT": { "active": false, "allocation_weight": 0.0 },
-            "RUNEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "INJUSDT": { "active": false, "allocation_weight": 0.0 }
+            "BTCUSDT": {
+                "id": 0,
+                "active": true
+            },
+            "ETHUSDT": {
+                "id": 1,
+                "active": true
+            },
+            "BNBUSDT": {
+                "id": 2,
+                "active": true
+            },
+            "XRPUSDT": {
+                "id": 3,
+                "active": true
+            },
+            "LTCUSDT": {
+                "id": 4,
+                "active": true
+            },
+            "SOLUSDT": {
+                "id": 5,
+                "active": true
+            },
+            "AVAXUSDT": {
+                "id": 6,
+                "active": true
+            },
+            "LINKUSDT": {
+                "id": 7,
+                "active": true
+            },
+            "ADAUSDT": {
+                "id": 8,
+                "active": false
+            },
+            "DOTUSDT": {
+                "id": 9,
+                "active": false
+            },
+            "NEARUSDT": {
+                "id": 10,
+                "active": false
+            },
+            "UNIUSDT": {
+                "id": 11,
+                "active": false
+            },
+            "AAVEUSDT": {
+                "id": 12,
+                "active": false
+            },
+            "SUIUSDT": {
+                "id": 13,
+                "active": false
+            },
+            "APTUSDT": {
+                "id": 14,
+                "active": false
+            },
+            "DOGEUSDT": {
+                "id": 15,
+                "active": false
+            },
+            "SHIBUSDT": {
+                "id": 16,
+                "active": false
+            },
+            "PEPEUSDT": {
+                "id": 17,
+                "active": false
+            },
+            "WIFUSDT": {
+                "id": 18,
+                "active": false
+            },
+            "BONKUSDT": {
+                "id": 19,
+                "active": false
+            },
+            "FLOKIUSDT": {
+                "id": 20,
+                "active": false
+            },
+            "ORDIUSDT": {
+                "id": 21,
+                "active": false
+            },
+            "JUPUSDT": {
+                "id": 22,
+                "active": false
+            },
+            "ENAUSDT": {
+                "id": 23,
+                "active": false
+            },
+            "PENDLEUSDT": {
+                "id": 24,
+                "active": false
+            },
+            "WLDUSDT": {
+                "id": 25,
+                "active": false
+            },
+            "TAOUSDT": {
+                "id": 26,
+                "active": false
+            },
+            "RUNEUSDT": {
+                "id": 27,
+                "active": false
+            },
+            "INJUSDT": {
+                "id": 28,
+                "active": false
+            }
         },
-        "multipliers":{
-            "SD": 1.50,
-            "GD": 0.60,
-            "GI": 0.70,
-            "MIN_MC": 1.67,
-            "MAX_MC": 1.00
-        }
+        "min_trades_per_day": 0.0,
+        "max_trades_per_day": 0.8,
+        "base_max_dd": 2.0,
+        "dd_annual_expansion": 1.0,
+        "min_annual_sharpe": 0.5,
+        "max_annual_sharpe": 3.0,
+        "rank_weights": {
+            "profit": 0.15,
+            "calmar": 0.5,
+            "sharpe": 0.35
+        },
+        "min_profit_threshold": -0.5,
+        "decay_exponent": 0.5,
+        "min_core_points": 2
     },
     "bullish_regime": {
         "description": "Aggressive growth. Shifts capital toward high-beta layer-1s and high-momentum meme coins to capture wide mean-reversion swings. Majors act as market anchors/observers.",
         "active_allocation_percentage_of_free_capital": 90.0,
         "coins": {
-            "BTCUSDT": { "active": false, "allocation_weight": 0.0 },
-            "ETHUSDT": { "active": false, "allocation_weight": 0.0 },
-            "BNBUSDT": { "active": false, "allocation_weight": 0.0 },
-            "XRPUSDT": { "active": false, "allocation_weight": 0.0 },
-            "LTCUSDT": { "active": false, "allocation_weight": 0.0 },
-            "SOLUSDT": { "active": true, "allocation_weight": 0.1 },
-            "AVAXUSDT": { "active": true, "allocation_weight": 0.1 },
-            "LINKUSDT": { "active": false, "allocation_weight": 0.0 },
-            "ADAUSDT": { "active": false, "allocation_weight": 0.0 },
-            "DOTUSDT": { "active": false, "allocation_weight": 0.0 },
-            "NEARUSDT": { "active": true, "allocation_weight": 0.1 },
-            "UNIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "AAVEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "SUIUSDT": { "active": true, "allocation_weight": 0.1 },
-            "APTUSDT": { "active": true, "allocation_weight": 0.1 },
-            "DOGEUSDT": { "active": true, "allocation_weight": 0.1 },
-            "SHIBUSDT": { "active": false, "allocation_weight": 0.0 },
-            "PEPEUSDT": { "active": true, "allocation_weight": 0.1 },
-            "WIFUSDT": { "active": true, "allocation_weight": 0.1 },
-            "BONKUSDT": { "active": false, "allocation_weight": 0.0 },
-            "FLOKIUSDT": { "active": true, "allocation_weight": 0.1 },
-            "ORDIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "JUPUSDT": { "active": false, "allocation_weight": 0.0 },
-            "ENAUSDT": { "active": false, "allocation_weight": 0.0 },
-            "PENDLEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "WLDUSDT": { "active": false, "allocation_weight": 0.0 },
-            "TAOUSDT": { "active": false, "allocation_weight": 0.0 },
-            "RUNEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "INJUSDT": { "active": true, "allocation_weight": 0.1 }
+            "BTCUSDT": {
+                "id": 0,
+                "active": false
+            },
+            "ETHUSDT": {
+                "id": 1,
+                "active": false
+            },
+            "BNBUSDT": {
+                "id": 2,
+                "active": false
+            },
+            "XRPUSDT": {
+                "id": 3,
+                "active": false
+            },
+            "LTCUSDT": {
+                "id": 4,
+                "active": false
+            },
+            "SOLUSDT": {
+                "id": 5,
+                "active": true
+            },
+            "AVAXUSDT": {
+                "id": 6,
+                "active": true
+            },
+            "LINKUSDT": {
+                "id": 7,
+                "active": false
+            },
+            "ADAUSDT": {
+                "id": 8,
+                "active": false
+            },
+            "DOTUSDT": {
+                "id": 9,
+                "active": false
+            },
+            "NEARUSDT": {
+                "id": 10,
+                "active": true
+            },
+            "UNIUSDT": {
+                "id": 11,
+                "active": false
+            },
+            "AAVEUSDT": {
+                "id": 12,
+                "active": false
+            },
+            "SUIUSDT": {
+                "id": 13,
+                "active": true
+            },
+            "APTUSDT": {
+                "id": 14,
+                "active": true
+            },
+            "DOGEUSDT": {
+                "id": 15,
+                "active": true
+            },
+            "SHIBUSDT": {
+                "id": 16,
+                "active": false
+            },
+            "PEPEUSDT": {
+                "id": 17,
+                "active": true
+            },
+            "WIFUSDT": {
+                "id": 18,
+                "active": true
+            },
+            "BONKUSDT": {
+                "id": 19,
+                "active": false
+            },
+            "FLOKIUSDT": {
+                "id": 20,
+                "active": true
+            },
+            "ORDIUSDT": {
+                "id": 21,
+                "active": false
+            },
+            "JUPUSDT": {
+                "id": 22,
+                "active": false
+            },
+            "ENAUSDT": {
+                "id": 23,
+                "active": false
+            },
+            "PENDLEUSDT": {
+                "id": 24,
+                "active": false
+            },
+            "WLDUSDT": {
+                "id": 25,
+                "active": false
+            },
+            "TAOUSDT": {
+                "id": 26,
+                "active": false
+            },
+            "RUNEUSDT": {
+                "id": 27,
+                "active": false
+            },
+            "INJUSDT": {
+                "id": 28,
+                "active": true
+            }
         },
-        "multipliers":{
-            "SD": 1.00,
-            "GD": 1.00,
-            "GI": 1.00,
-            "MIN_MC": 1.00,
-            "MAX_MC": 1.00
-        }
+        "min_trades_per_day": 1.2,
+        "max_trades_per_day": 999.0,
+        "base_max_dd": 4.5,
+        "dd_annual_expansion": 2.0,
+        "min_annual_sharpe": 1.0,
+        "max_annual_sharpe": 3.5,
+        "rank_weights": {
+            "profit": 0.5,
+            "calmar": 0.25,
+            "sharpe": 0.25
+        },
+        "min_profit_threshold": 0.0,
+        "decay_exponent": 1.0,
+        "min_core_points": 3
     },
     "overheated_regime": {
         "description": "Peak market saturation and blow-off top defense. Restricts capital exposure and forces ultra-wide entry thresholds to protect profits during sudden leverage liquidations.",
         "active_allocation_percentage_of_free_capital": 50.0,
         "coins": {
-            "BTCUSDT": { "active": true, "allocation_weight": 0.2 },
-            "ETHUSDT": { "active": true, "allocation_weight": 0.2 },
-            "BNBUSDT": { "active": true, "allocation_weight": 0.2 },
-            "XRPUSDT": { "active": false, "allocation_weight": 0.0 },
-            "LTCUSDT": { "active": false, "allocation_weight": 0.0 },
-            "SOLUSDT": { "active": true, "allocation_weight": 0.2 },
-            "AVAXUSDT": { "active": true, "allocation_weight": 0.2 },
-            "LINKUSDT": { "active": false, "allocation_weight": 0.0 },
-            "ADAUSDT": { "active": false, "allocation_weight": 0.0 },
-            "DOTUSDT": { "active": false, "allocation_weight": 0.0 },
-            "NEARUSDT": { "active": false, "allocation_weight": 0.0 },
-            "UNIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "AAVEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "SUIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "APTUSDT": { "active": false, "allocation_weight": 0.0 },
-            "DOGEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "SHIBUSDT": { "active": false, "allocation_weight": 0.0 },
-            "PEPEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "WIFUSDT": { "active": false, "allocation_weight": 0.0 },
-            "BONKUSDT": { "active": false, "allocation_weight": 0.0 },
-            "FLOKIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "ORDIUSDT": { "active": false, "allocation_weight": 0.0 },
-            "JUPUSDT": { "active": false, "allocation_weight": 0.0 },
-            "ENAUSDT": { "active": false, "allocation_weight": 0.0 },
-            "PENDLEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "WLDUSDT": { "active": false, "allocation_weight": 0.0 },
-            "TAOUSDT": { "active": false, "allocation_weight": 0.0 },
-            "RUNEUSDT": { "active": false, "allocation_weight": 0.0 },
-            "INJUSDT": { "active": false, "allocation_weight": 0.0 }
+            "BTCUSDT": {
+                "id": 0,
+                "active": true
+            },
+            "ETHUSDT": {
+                "id": 1,
+                "active": true
+            },
+            "BNBUSDT": {
+                "id": 2,
+                "active": true
+            },
+            "XRPUSDT": {
+                "id": 3,
+                "active": false
+            },
+            "LTCUSDT": {
+                "id": 4,
+                "active": false
+            },
+            "SOLUSDT": {
+                "id": 5,
+                "active": true
+            },
+            "AVAXUSDT": {
+                "id": 6,
+                "active": true
+            },
+            "LINKUSDT": {
+                "id": 7,
+                "active": false
+            },
+            "ADAUSDT": {
+                "id": 8,
+                "active": false
+            },
+            "DOTUSDT": {
+                "id": 9,
+                "active": false
+            },
+            "NEARUSDT": {
+                "id": 10,
+                "active": false
+            },
+            "UNIUSDT": {
+                "id": 11,
+                "active": false
+            },
+            "AAVEUSDT": {
+                "id": 12,
+                "active": false
+            },
+            "SUIUSDT": {
+                "id": 13,
+                "active": false
+            },
+            "APTUSDT": {
+                "id": 14,
+                "active": false
+            },
+            "DOGEUSDT": {
+                "id": 15,
+                "active": false
+            },
+            "SHIBUSDT": {
+                "id": 16,
+                "active": false
+            },
+            "PEPEUSDT": {
+                "id": 17,
+                "active": false
+            },
+            "WIFUSDT": {
+                "id": 18,
+                "active": false
+            },
+            "BONKUSDT": {
+                "id": 19,
+                "active": false
+            },
+            "FLOKIUSDT": {
+                "id": 20,
+                "active": false
+            },
+            "ORDIUSDT": {
+                "id": 21,
+                "active": false
+            },
+            "JUPUSDT": {
+                "id": 22,
+                "active": false
+            },
+            "ENAUSDT": {
+                "id": 23,
+                "active": false
+            },
+            "PENDLEUSDT": {
+                "id": 24,
+                "active": false
+            },
+            "WLDUSDT": {
+                "id": 25,
+                "active": false
+            },
+            "TAOUSDT": {
+                "id": 26,
+                "active": false
+            },
+            "RUNEUSDT": {
+                "id": 27,
+                "active": false
+            },
+            "INJUSDT": {
+                "id": 28,
+                "active": false
+            }
         },
-        "multipliers": {
-            "SD": 2.00,
-            "GD": 0.70,
-            "GI": 1.20,
-            "MIN_MC": 2.33,
-            "MAX_MC": 1.00
-        }
+        "min_trades_per_day": 0.8,
+        "max_trades_per_day": 2.5,
+        "base_max_dd": 2.5,
+        "dd_annual_expansion": 1.5,
+        "min_annual_sharpe": 1.5,
+        "max_annual_sharpe": 3.5,
+        "rank_weights": {
+            "profit": 0.2,
+            "calmar": 0.4,
+            "sharpe": 0.4
+        },
+        "min_profit_threshold": 0.5,
+        "decay_exponent": 2.0,
+        "min_core_points": 4
     }
 }

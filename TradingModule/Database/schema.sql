@@ -1,10 +1,3 @@
--- Table with all of the actively tracked coins
-CREATE TABLE IF NOT EXISTS coins (
-    id SMALLINT PRIMARY KEY,
-    symbol VARCHAR(20) NOT NULL UNIQUE,
-    active BOOLEAN NOT NULL DEFAULT TRUE
-);
-
 -- current strategy configuration
 CREATE TABLE IF NOT EXISTS strategy_config (
     id BIGSERIAL PRIMARY KEY,
@@ -26,7 +19,7 @@ CREATE TABLE IF NOT EXISTS strategy_config (
 
 -- Current regime the market is in.
 CREATE TABLE IF NOT EXISTS regime (
-    job_id BIGSERIAL PRIMARY KEY,
+    id BIGSERIAL PRIMARY KEY,
 
     current_regime VARCHAR(100) NOT NULL,
 
@@ -38,10 +31,19 @@ CREATE TABLE IF NOT EXISTS regime (
     inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Table with all of the actively tracked coins
+CREATE TABLE IF NOT EXISTS coins (
+    id SMALLINT PRIMARY KEY,
+    regime_id BIGINT NOT NULL REFERENCES regime(id),
+    strategy_config_id BIGINT NOT NULL REFERENCES strategy_config(id),
+    
+    symbol VARCHAR(20) NOT NULL UNIQUE,
+    active BOOLEAN NOT NULL DEFAULT TRUE
+);
+
 -- Last know state of each coin
 CREATE TABLE IF NOT EXISTS coin_state (
     coin_id SMALLINT NOT NULL REFERENCES coins(id),
-    strategy_config_id BIGINT REFERENCES strategy_config(id),
 
     phase SMALLINT NOT NULL DEFAULT 0,
 
@@ -71,7 +73,7 @@ CREATE TABLE IF NOT EXISTS executed_trades (
     id BIGSERIAL PRIMARY KEY,
     coin_id SMALLINT NOT NULL REFERENCES coins(id),
     strategy_config_id BIGINT REFERENCES strategy_config(id),
-
+    
     time TIMESTAMPTZ NOT NULL,
     side VARCHAR(4) NOT NULL CHECK (side IN ('BUY', 'SELL')),
 

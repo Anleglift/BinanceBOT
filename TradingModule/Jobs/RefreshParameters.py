@@ -14,14 +14,17 @@ from dotenv import load_dotenv
 import psycopg2.extras
 import pandas as pd
 import psycopg2
+import time
 import os
 
 load_dotenv()
 
 
 def RefreshParameters():
+    start = time.perf_counter()
+
     print(
-        f"############################## STARTED AT: {datetime.now()} ##############################"
+        f"################################## STARTED AT: {datetime.now()} ##################################\n"
     )
 
     # Download the last 30 days for a new parameter recalibration.
@@ -66,6 +69,12 @@ def RefreshParameters():
 
     except Exception as e:
         print(f"No new parameters could be determined: {e}. Sticking with the old ones")
+
+    end = time.perf_counter()
+
+    print(
+        f"############################## ENDED AT: {datetime.now()} IN {end - start:.2f}s ##############################\n"
+    )
 
 
 def FetchLastNDays(n):

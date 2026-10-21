@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_DOWN
 from dotenv import load_dotenv
 from functools import wraps
+from decimal import Decimal
 import urllib.parse
 import numpy as np
 import websockets
@@ -16,46 +16,13 @@ import os
 
 load_dotenv()
 
-SYMBOLS = {
-    "BTCUSDT": {"id": 0, "active": True, "money_to_invest": 500},
-    "ETHUSDT": {"id": 1, "active": True, "money_to_invest": 500},
-    "BNBUSDT": {"id": 2, "active": True, "money_to_invest": 500},
-    "XRPUSDT": {"id": 3, "active": True, "money_to_invest": 500},
-    "LTCUSDT": {"id": 4, "active": True, "money_to_invest": 500},
-    "SOLUSDT": {"id": 5, "active": False, "money_to_invest": 0},
-    "AVAXUSDT": {"id": 6, "active": False, "money_to_invest": 0},
-    "LINKUSDT": {"id": 7, "active": False, "money_to_invest": 0},
-    "ADAUSDT": {"id": 8, "active": False, "money_to_invest": 0},
-    "DOTUSDT": {"id": 9, "active": False, "money_to_invest": 0},
-    "NEARUSDT": {"id": 10, "active": False, "money_to_invest": 0},
-    "UNIUSDT": {"id": 11, "active": False, "money_to_invest": 0},
-    "AAVEUSDT": {"id": 12, "active": False, "money_to_invest": 0},
-    "SUIUSDT": {"id": 13, "active": False, "money_to_invest": 0},
-    "APTUSDT": {"id": 14, "active": False, "money_to_invest": 0},
-    "DOGEUSDT": {"id": 15, "active": False, "money_to_invest": 0},
-    "SHIBUSDT": {"id": 16, "active": False, "money_to_invest": 0},
-    "PEPEUSDT": {"id": 17, "active": False, "money_to_invest": 0},
-    "WIFUSDT": {"id": 18, "active": False, "money_to_invest": 0},
-    "BONKUSDT": {"id": 19, "active": False, "money_to_invest": 0},
-    "FLOKIUSDT": {"id": 20, "active": False, "money_to_invest": 0},
-    "ORDIUSDT": {"id": 21, "active": False, "money_to_invest": 0},
-    "JUPUSDT": {"id": 22, "active": False, "money_to_invest": 0},
-    "ENAUSDT": {"id": 23, "active": False, "money_to_invest": 0},
-    "PENDLEUSDT": {"id": 24, "active": False, "money_to_invest": 0},
-    "WLDUSDT": {"id": 25, "active": False, "money_to_invest": 0},
-    "TAOUSDT": {"id": 26, "active": False, "money_to_invest": 0},
-    "RUNEUSDT": {"id": 27, "active": False, "money_to_invest": 0},
-    "INJUSDT": {"id": 28, "active": False, "money_to_invest": 0},
-}
-
-# Hardcoded best strategy output from your Out-of-Sample Validation phase
 DEFAULT_CONFIG = {
     "id": 0,
-    "sd": 0.90,
-    "gd": 4.25,
-    "gi": 8.60,
-    "min_mc": 3,
-    "max_mc": 24,
+    "sd": 0.95,
+    "gd": 5.00,
+    "gi": 9.80,
+    "min_mc": 2,
+    "max_mc": 25,
     "starting_money": 500,
 }
 
@@ -118,17 +85,41 @@ def handle_errors(fallback_value=None, errors=(Exception,), func_name="FUNC"):
 
 class BinanceBOT:
     def __init__(self):
+        # Current regime of the market
+        self.regime = "stagnant_regime"
+
+        with open("TradingModule/Jobs/coins_regimes.json", "r") as f:
+            full_config = json.load(f)
+            self.CONFIGS = full_config
+            self.COIN_CONFIGS = self.CONFIGS[self.regime]["coins"]
+
+        if not self.COIN_CONFIGS:
+            raise Exception("COIN CONFIG IS EMPTY, SOMETHING WENT WRONG.")
+
+        ENVIRONMENT = "LIVE"
+
         # Binance coins variables
-        self.url = "wss://stream.binance.com:9443/stream?streams=" + "/".join(
-            f"{s.lower()}@aggTrade" for s in SYMBOLS
+        active_streams = "/".join(f"{s.lower()}@aggTrade" for s in self.COIN_CONFIGS)
+        self.url = (
+            f"wss://stream.binance.com:9443/stream?streams={active_streams}"
+            if ENVIRONMENT == "LIVE"
+            else f"wss://stream.testnet.binance.vision/stream?streams={active_streams}"
         )
-        # self.order_url = "https://api.binance.com/api/v3/order"  # Live url
-        self.order_url = "https://testnet.binance.vision/api/v3/order"  # Test url
-        self.size = len(SYMBOLS)
+        self.order_url = (
+            "https://api.binance.com/api/v3/order"
+            if ENVIRONMENT == "LIVE"
+            else "https://testnet.binance.vision/api/v3/order"
+        )
+        self.size = len(self.COIN_CONFIGS)
+
+        # ID to Symbol Map
+        self.id_to_symbol = {
+            data["id"]: symbol for symbol, data in self.COIN_CONFIGS.items()
+        }
 
         # Binance keys
-        self.api_key = os.getenv("API_KEY")
-        self.secret_key = os.getenv("SECRET_KEY")
+        self.api_key = os.getenv(f"{ENVIRONMENT}_API_KEY")
+        self.secret_key = os.getenv(f"{ENVIRONMENT}_SECRET_KEY")
 
         # Binance optimization variables
         self.time_offset = 0
@@ -150,7 +141,7 @@ class BinanceBOT:
         self.lowest = np.zeros(self.size, dtype=np.float64)
         self.highest = np.zeros(self.size, dtype=np.float64)
 
-        self.money_to_invest = np.full(self.size, 500.0, dtype=np.float64)
+        self.money_to_invest = np.full(self.size, 0.0, dtype=np.float64)
         self.invested_money = np.zeros(self.size, dtype=np.float64)
         self.shares = np.zeros(self.size, dtype=np.float64)
 
@@ -183,20 +174,8 @@ class BinanceBOT:
         )
         print("DB connection ready")
 
-        await self.InitializeDatabase()
-        print("DB ready")
-
-        await self.InitializeStrategy()
-        print("Strategy ready")
-
-        await self.InitializeCoins()
-        print("Coins ready")
-
-        await self.InitializeStepSizes()
-        print("Step Sizes ready")
-
-        await self.SyncServerTime()
-        print("ServerTime synced")
+        await self.Initializations()
+        print("All initialziations done")
 
         await asyncio.gather(
             self.BinanceStream(),
@@ -204,127 +183,149 @@ class BinanceBOT:
             self.UpdateStream(),
             self.DatabaseStream(),
             self.ExecutionStream(),
-            self.BulkUpdates(),
+            self.SyncStream(),
         )
 
-    async def InitializeDatabase(self):
+    async def Initializations(self):
         schema = ""
         with open("TradingModule/Database/schema.sql", "r") as file:
             schema = file.read()
 
-        rows = [
-            (coin["id"], symbol, coin["active"]) for symbol, coin in SYMBOLS.items()
-        ]
         async with self.db_pool.acquire() as con:
             await con.execute(schema)
+            print("DB ready")
 
-            await con.executemany(
-                """
-                INSERT INTO coins (id, symbol, active) VALUES ($1, $2, $3)
-                ON CONFLICT (id) DO UPDATE SET symbol = EXCLUDED.symbol, active = EXCLUDED.active
-            """,
-                rows,
+            await self.InitializeCrons(con)
+            await self.InitializeCoins(con)
+            await self.InitializeTradeParameters()
+
+    async def InitializeCrons(self, con):
+        # Seed initial regime row if database is empty
+        regime_count = await con.fetchval("SELECT COUNT(*) FROM regime")
+        if regime_count == 0:
+            await con.execute(
+                "INSERT INTO regime (current_regime, pro_bullish_percent, pro_bearish_percent, average_above_ema, average_adx) VALUES ($1, $2, $3, $4, $5)",
+                "stagnant_regime",
+                0.0,
+                0.0,
+                0.0,
+                0.0,
             )
 
-    async def InitializeStrategy(self):
-        async with self.db_pool.acquire() as con:
-            result = await con.fetchrow(
-                """
-                    SELECT * FROM strategy_config WHERE id = (SELECT MAX(id) FROM strategy_config)
-                """,
-            )
+        result = await con.fetchrow(
+            "SELECT * FROM regime WHERE id = (SELECT MAX(id) FROM regime)",
+        )
+        if result:
+            self.regime = result["current_regime"]
+            self.COIN_CONFIGS = self.CONFIGS[self.regime]["coins"]
 
-            query = """
-            INSERT INTO strategy_config (id, sd, gd, gi, min_mc, max_mc, starting_money) VALUES ($1, $2, $3, $4, $5, $6, $7)
-            ON CONFLICT (id) DO UPDATE SET 
-                sd = EXCLUDED.sd, 
-                gi = EXCLUDED.gi, 
-                gd = EXCLUDED.gd, 
-                min_mc = EXCLUDED.min_mc, 
-                max_mc = EXCLUDED.max_mc, 
-                starting_money = EXCLUDED.starting_money
+        query = """
+        INSERT INTO strategy_config (id, sd, gd, gi, min_mc, max_mc, starting_money) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (id) DO UPDATE SET 
+            sd = EXCLUDED.sd, 
+            gi = EXCLUDED.gi, 
+            gd = EXCLUDED.gd, 
+            min_mc = EXCLUDED.min_mc, 
+            max_mc = EXCLUDED.max_mc, 
+            starting_money = EXCLUDED.starting_money
+        """
+
+        result = await con.fetchrow(
+            "SELECT * FROM strategy_config WHERE id = (SELECT MAX(id) FROM strategy_config)",
+        )
+        if not result:
+            await con.execute(query, *DEFAULT_CONFIG.values())
+            return
+
+        self.sd = result["sd"]
+        self.gd = result["gd"]
+        self.gi = result["gi"]
+        self.min_mc = result["min_mc"]
+        self.max_mc = result["max_mc"]
+
+        print("Strategy and Regime ready")
+
+    async def InitializeCoins(self, con):
+        coin_ids = [self.COIN_CONFIGS[symbol]["id"] for symbol in self.COIN_CONFIGS]
+
+        rows = [
+            (
+                self.COIN_CONFIGS[symbol]["id"],
+                symbol,
+                self.COIN_CONFIGS[symbol]["active"],
+            )
+            for symbol in self.COIN_CONFIGS
+        ]
+
+        await con.executemany(
             """
+            INSERT INTO coins (id, regime_id, strategy_config_id, symbol, active) 
+            VALUES ($1, (SELECT MAX(id) FROM regime), (SELECT MAX(id) FROM strategy_config), $2, $3)
+            ON CONFLICT (id) DO UPDATE SET symbol = EXCLUDED.symbol, active = EXCLUDED.active
+        """,
+            rows,
+        )
 
-            if not result:
-                await con.execute(query, *DEFAULT_CONFIG.values())
-                return
+        # Fetch all records at once using PostgreSQL's ANY() operator
+        results = await con.fetch(
+            """
+            SELECT * FROM coin_state AS cs 
+            LEFT JOIN coins AS c ON cs.coin_id = c.id 
+            WHERE coin_id = ANY($1)
+            """,
+            coin_ids,
+        )
 
-            same = (
-                DEFAULT_CONFIG["sd"] == result["sd"]
-                and DEFAULT_CONFIG["gd"] == result["gd"]
-                and DEFAULT_CONFIG["gi"] == result["gi"]
-                and DEFAULT_CONFIG["min_mc"] == result["min_mc"]
-                and DEFAULT_CONFIG["max_mc"] == result["max_mc"]
-            )
-            if not same:
-                await con.execute(query, *DEFAULT_CONFIG.values())
-                return
+        existing_ids = {row["coin_id"] for row in results}
+        missing_coin_ids = [cid for cid in coin_ids if cid not in existing_ids]
 
-            self.sd = result["sd"]
-            self.gd = result["gd"]
-            self.gi = result["gi"]
-            self.min_mc = result["min_mc"]
-            self.max_mc = result["max_mc"]
+        for row in results:
+            self.phase[row["coin_id"]] = row["phase"]
 
-    async def InitializeCoins(self):
-        coin_ids = [x["id"] for _, x in list(SYMBOLS.items())]
+            self.reference[row["coin_id"]] = row["reference"]
+            self.lowest[row["coin_id"]] = row["lowest"]
+            self.highest[row["coin_id"]] = row["highest"]
 
-        async with self.db_pool.acquire() as con:
-            # Fetch all records at once using PostgreSQL's ANY() operator
-            results = await con.fetch(
+            self.money_to_invest[row["coin_id"]] = row["money_to_invest"]
+            self.invested_money[row["coin_id"]] = row["invested_money"]
+            self.shares[row["coin_id"]] = row["shares"]
+
+            self.market_reference[row["coin_id"]] = row["market_reference"]
+            self.market_lowest[row["coin_id"]] = row["market_lowest"]
+            self.crashing[row["coin_id"]] = row["crashing"]
+
+            self.active[row["coin_id"]] = row["active"]
+
+        await self.MoneyRequest()
+
+        for coin_id in missing_coin_ids:
+            await con.execute(
                 """
-                SELECT * FROM coin_state AS cs 
-                LEFT JOIN coins AS c ON cs.coin_id = c.id 
-                WHERE coin_id = ANY($1)
+                INSERT INTO coin_state (coin_id, reference, lowest, highest, money_to_invest, market_reference, market_lowest)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                ON CONFLICT (coin_id) DO NOTHING
                 """,
-                coin_ids,
+                *(
+                    coin_id,
+                    0,
+                    0,
+                    0,
+                    self.money_to_invest[coin_id],
+                    0,
+                    0,
+                ),
             )
 
-            existing_ids = {row["coin_id"] for row in results}
-            missing_coin_ids = [cid for cid in coin_ids if cid not in existing_ids]
+        if missing_coin_ids:
+            for symbol in self.COIN_CONFIGS:
+                self.active[self.COIN_CONFIGS[symbol]["id"]] = self.COIN_CONFIGS[
+                    symbol
+                ]["active"]
 
-            for row in results:
-                self.phase[row["coin_id"]] = row["phase"]
+        print("Coins ready")
 
-                self.reference[row["coin_id"]] = row["reference"]
-                self.lowest[row["coin_id"]] = row["lowest"]
-                self.highest[row["coin_id"]] = row["highest"]
-
-                self.money_to_invest[row["coin_id"]] = row["money_to_invest"]
-                self.invested_money[row["coin_id"]] = row["invested_money"]
-                self.shares[row["coin_id"]] = row["shares"]
-
-                self.market_reference[row["coin_id"]] = row["market_reference"]
-                self.market_lowest[row["coin_id"]] = row["market_lowest"]
-                self.crashing[row["coin_id"]] = row["crashing"]
-
-                self.active[row["coin_id"]] = row["active"]
-
-            for coin_id in missing_coin_ids:
-                await con.execute(
-                    """
-                    INSERT INTO coin_state (coin_id, strategy_config_id, reference, lowest, highest, money_to_invest, market_reference, market_lowest)
-                    VALUES ($1, (SELECT MAX(id) FROM strategy_config), $2, $3, $4, $5, $6, $7)
-                    ON CONFLICT (coin_id) DO NOTHING
-                    """,
-                    *(
-                        coin_id,
-                        0,
-                        0,
-                        0,
-                        list(SYMBOLS.items())[coin_id][1]["money_to_invest"],
-                        0,
-                        0,
-                    ),
-                )
-
-                for _, data in SYMBOLS.items():
-                    self.money_to_invest[data["id"]] = data["money_to_invest"]
-                    self.active[data["id"]] = data["active"]
-
-            await self.MoneyRequest()
-
-    async def InitializeStepSizes(self):
+    async def InitializeTradeParameters(self):
+        """Calculates offset between local time and Binance server time once and step_sizes for quantitiy trade aproximation."""
         url = (
             "https://testnet.binance.vision/api/v3/exchangeInfo"
             if "testnet" in self.order_url
@@ -337,28 +338,23 @@ class BinanceBOT:
 
         for symbol_info in data.get("symbols", []):
             sym = symbol_info["symbol"]
-            if sym not in SYMBOLS:
+            if sym not in self.COIN_CONFIGS:
                 continue
 
             for f in symbol_info["filters"]:
                 if f["filterType"] == "LOT_SIZE":
                     self.step_sizes[sym] = float(f["stepSize"])
 
-    @handle_errors(func_name="SyncServerTime")
-    async def SyncServerTime(self):
-        """Calculates offset between local time and Binance server time once."""
+        print("Step Sizes ready")
+
         response = await asyncio.to_thread(
             requests.get, "https://api.binance.com/api/v3/time"
         )
         server_time = response.json()["serverTime"]
         local_time = int(time.time() * 1000)
         self.time_offset = server_time - local_time
-        print(f"Time synced with Binance. Offset: {self.time_offset}ms")
 
-    @handle_errors(func_name="CalculateTime")
-    async def CalculateTime(self):
-        """Returns synchronized timestamp instantly without network calls."""
-        return int(time.time() * 1000) + self.time_offset
+        print(f"ServerTime synced. Offset: {self.time_offset}ms")
 
     @restart_on_error(loop_name="BinanceStream")
     async def BinanceStream(self):
@@ -381,7 +377,7 @@ class BinanceBOT:
         while True:
             data = await self.aggregate_queue.get()
             coin_id, price, quantity, trades = (
-                SYMBOLS[data["s"]]["id"],
+                self.COIN_CONFIGS[data["s"]]["id"],
                 float(data["p"]),
                 float(data["q"]),
                 float(data["l"]) - float(data["f"]) + 1,
@@ -460,7 +456,8 @@ class BinanceBOT:
                 self.crashing[coin] = False
                 self.market_reference[coin] = self.market_lowest[coin] = price
 
-        if not self.active[coin]:
+        if not self.active[coin] and self.phase[coin] < 2:
+            self.phase[coin] = 0
             return
 
         if self.phase[coin] == 0:
@@ -513,6 +510,11 @@ class BinanceBOT:
 
         adjusted = (q // step) * step
         return f"{adjusted:f}".rstrip("0").rstrip(".")
+
+    @handle_errors(func_name="CalculateTime")
+    async def CalculateTime(self):
+        """Returns synchronized timestamp instantly without network calls."""
+        return int(time.time() * 1000) + self.time_offset
 
     @handle_errors(func_name="TradeRequest")
     async def TradeRequest(self, symbol, action, quantity, quote_qty=None):
@@ -568,7 +570,7 @@ class BinanceBOT:
             action = data["action"]
             coin = data["coin"]
             price = data["price"]
-            symbol = list(SYMBOLS.items())[coin][0]
+            symbol = self.id_to_symbol.get(coin, list(self.COIN_CONFIGS.keys())[coin])
 
             # Let Binance handle the math for BUYs
             if action == "BUY":
@@ -589,39 +591,34 @@ class BinanceBOT:
             spent_usdt = float(response["cummulativeQuoteQty"])
 
             # 2. Extract commissions paid from all partial fills combined
-            total_commission = sum(
-                float(fill["commission"]) for fill in response.get("fills", [])
-            )
-            commission_asset = (
-                response["fills"][0]["commissionAsset"]
-                if "fills" in response
-                else "BNB"
-            )
+            fills = response.get("fills", [])
+            total_commission = sum(float(fill["commission"]) for fill in fills)
+            commission_asset = fills[0]["commissionAsset"] if len(fills) > 0 else "BNB"
 
+            # Immediate local memory updates prior to HTTP balance query
             if action == "BUY":
                 self.free_funds -= spent_usdt
-
                 if commission_asset == symbol.replace("USDT", ""):
                     self.shares[coin] = executed_qty - total_commission
                 else:
                     self.shares[coin] = executed_qty
-
                 self.invested_money[coin] = spent_usdt
-
             elif action == "SELL":
                 self.money_to_invest[coin] = spent_usdt
                 self.free_funds += spent_usdt
-                self.invested_money[coin] = 0
-                self.shares[coin] = 0
+                self.invested_money[coin] = 0.0
+                self.shares[coin] = 0.0
+
+            await self.MoneyRequest()
 
             # 4. Push exact execution data to TimescaleDB
             await self.database_queue.put(
                 {
                     "query": """INSERT INTO executed_trades (coin_id, strategy_config_id, time, side, price, quantity, money, response, commission, commission_asset, binance_order_id) 
-                    VALUES ($1, (SELECT strategy_config_id FROM coin_state WHERE coin_id = $1), $2, $3, $4, $5, $6, $7, $8, $9, $10)""",
+                    VALUES ($1, (SELECT strategy_config_id FROM coins WHERE id = $1), $2, $3, $4, $5, $6, $7, $8, $9, $10)""",
                     "args": [
                         coin,
-                        datetime.now(timezone.utc),  # Fixed: Aware Datetime
+                        datetime.now(timezone.utc),
                         action,
                         spent_usdt / executed_qty if executed_qty > 0 else price,
                         executed_qty,
@@ -635,9 +632,15 @@ class BinanceBOT:
             )
 
     @restart_on_error(loop_name="BulkUpdates")
-    async def BulkUpdates(self):
+    async def SyncStream(self):
         while True:
-            await asyncio.sleep(60)
+            await asyncio.sleep(6 * 5)
+
+            async with self.db_pool.acquire() as con:
+                await self.InitializeCrons(con)
+
+            for symbol, data in self.COIN_CONFIGS.items():
+                self.active[data["id"]] = data["active"]
 
             await self.MoneyRequest()
 
@@ -645,20 +648,38 @@ class BinanceBOT:
 
             coin_data = [
                 (
-                    i,
-                    self.phase[i],
-                    self.reference[i],
-                    self.lowest[i],
-                    self.highest[i],
-                    self.money_to_invest[i],
-                    self.invested_money[i],
-                    self.shares[i],
-                    self.market_reference[i],
-                    self.market_lowest[i],
-                    True if self.crashing[i] else False,
+                    data["id"],
+                    bool(self.active[data["id"]]),
+                )
+                for _, data in self.COIN_CONFIGS.items()
+            ]
+
+            await self.database_queue.put(
+                {
+                    "query": f"""UPDATE coins SET regime_id = (SELECT MAX(id) FROM regime), 
+                    strategy_config_id = (SELECT MAX(id) FROM strategy_config), 
+                    active = $2
+                    WHERE id = $1""",
+                    "args": coin_data,
+                }
+            )
+
+            coin_state_data = [
+                (
+                    data["id"],
+                    self.phase[data["id"]],
+                    self.reference[data["id"]],
+                    self.lowest[data["id"]],
+                    self.highest[data["id"]],
+                    self.money_to_invest[data["id"]],
+                    self.invested_money[data["id"]],
+                    self.shares[data["id"]],
+                    self.market_reference[data["id"]],
+                    self.market_lowest[data["id"]],
+                    bool(self.crashing[data["id"]]),
                     update_time,
                 )
-                for i in range(len(list(SYMBOLS.keys())))
+                for _, data in self.COIN_CONFIGS.items()
             ]
 
             await self.database_queue.put(
@@ -666,7 +687,7 @@ class BinanceBOT:
                     "query": f"""UPDATE coin_state SET phase = $2, reference = $3, lowest = $4, highest = $5, money_to_invest = $6, 
                     invested_money = $7, shares = $8, market_reference = $9, market_lowest = $10, crashing = $11, updated_at = $12
                     WHERE coin_id = $1""",
-                    "args": coin_data,
+                    "args": coin_state_data,
                 }
             )
 
@@ -693,6 +714,14 @@ class BinanceBOT:
         )
         data = response.json()
 
+        Active_Coins_IDs = []
+        Bought_Active_Coins = 0
+        for symbol in self.COIN_CONFIGS:
+            if self.COIN_CONFIGS[symbol]["active"] == True:
+                Active_Coins_IDs.append(self.COIN_CONFIGS[symbol]["id"])
+                if self.phase[self.COIN_CONFIGS[symbol]["id"]] == 2:
+                    Bought_Active_Coins += 1
+
         if "balances" in data:
             for asset_info in data["balances"]:
                 asset = asset_info["asset"]
@@ -700,14 +729,22 @@ class BinanceBOT:
 
                 if asset == "USDT":
                     self.free_funds = total_qty
-                elif f"{asset}USDT" in SYMBOLS:
-                    coin_id = SYMBOLS[f"{asset}USDT"]["id"]
+                elif f"{asset}USDT" in self.COIN_CONFIGS:
+                    coin_id = self.COIN_CONFIGS[f"{asset}USDT"]["id"]
                     self.shares[coin_id] = total_qty
+
                     # Multiply shares by reference price to store approximate USDT invested value
                     if self.reference[coin_id] > 0:
                         self.invested_money[coin_id] = (
                             total_qty * self.reference[coin_id]
                         )
+
+            remaining_coins = len(Active_Coins_IDs) - Bought_Active_Coins
+            if remaining_coins > 0:
+                money_to_invest = self.free_funds / remaining_coins
+                for coin_id in Active_Coins_IDs:
+                    if self.phase[coin_id] != 2:
+                        self.money_to_invest[coin_id] = money_to_invest
 
     @restart_on_error(loop_name="DatabaseStream")
     async def DatabaseStream(self):

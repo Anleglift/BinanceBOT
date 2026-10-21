@@ -10,6 +10,7 @@ import pandas as pd
 import numpy as np
 import psycopg2
 import requests
+import time
 import json
 import os
 
@@ -128,8 +129,10 @@ def evaluate_coin_market_regime(symbol):
 
 
 def detect_regime():
+    start = time.perf_counter()
+
     print(
-        f"############################## STARTED AT: {datetime.now()} ##############################"
+        f"################################## STARTED AT: {datetime.now()} ##################################\n"
     )
 
     with open("TradingModule/Jobs/coins_regimes.json", "r") as f:
@@ -147,8 +150,6 @@ def detect_regime():
             daily_totals[i]["bearish"] += coin_results[i][1]
             daily_totals[i]["above_ema"] += coin_results[i][2]
             daily_totals[i]["adx"] += coin_results[i][3]
-
-    print(daily_totals)
 
     coin_count = len(COINS)
     raw_regimes_history = []
@@ -183,14 +184,29 @@ def detect_regime():
             if prev_1 == "stagnant_regime":
                 confirmed_state = "stagnant_regime"
 
+    daily_stats = []
+    for index, data in enumerate(daily_totals):
+        bullish_pct = (data["bullish"] / coin_count) * 100.0
+        bearish_pct = (data["bearish"] / coin_count) * 100.0
+        above_ema_pct = (data["above_ema"] / coin_count) * 100.0
+        adx_pct = data["adx"] / coin_count
+
+        daily_stats.append(
+            f"FOR DAY {index}: Bullish coins %: {bullish_pct} / Bearish coins %: {bearish_pct} / Above EMA %: {above_ema_pct} / Average ADX: {adx_pct}"
+        )
+
+    print("\n".join(daily_stats))
+
+    regime_history = ", ".join(raw_regimes_history)
+    print(f"\nRaw 5-Day History: {regime_history}")
+
+    print(f"\nFinal State Machine Output: {confirmed_state}\n")
+
     # Today's final metrics for the database insert
     today_bull_pct = (daily_totals[4]["bullish"] / coin_count) * 100.0
     today_bear_pct = (daily_totals[4]["bearish"] / coin_count) * 100.0
     today_ema_pct = (daily_totals[4]["above_ema"] / coin_count) * 100.0
     today_avg_adx = daily_totals[4]["adx"] / coin_count
-
-    print(f"\nFinal State Machine Output: {confirmed_state}")
-    print(f"Raw 5-Day History: {raw_regimes_history}\n")
 
     database_url = os.getenv("DATABASE_URL")
     with psycopg2.connect(database_url) as conn:
@@ -205,6 +221,12 @@ def detect_regime():
                     today_avg_adx,
                 ),
             )
+
+    end = time.perf_counter()
+
+    print(
+        f"############################## ENDED AT: {datetime.now()} IN {end - start:.2f}s ##############################\n"
+    )
 
 
 if __name__ == "__main__":

@@ -1,54 +1,10 @@
 from datetime import datetime
-from pathlib import Path
 import pandas as pd
+import json
 import math
 
-# Comprehensive Regime-Aware Thresholds & Risk Limits
-# Comprehensive, Time-Agnostic Regime Configurations
-REGIME_CONFIGS = {
-    "bullish_regime": {
-        "description": "High momentum, strong trend continuity. Prioritizes capturing upside while tolerating standard trend pullbacks.",
-        "min_trades_per_day": 1.2,
-        "max_trades_per_day": None,  # Uncapped trading frequency to ride endless runners
-        "base_max_dd": 4.5,  # Base allowed DD (%) for short testing windows
-        "dd_annual_expansion": 2.0,  # Allow an additional 2.0% DD per full year of test duration
-        "min_annual_sharpe": 1.0,  # Minimum acceptable annualized risk-adjustment
-        "max_annual_sharpe": 3.5,  # Ceiling to disqualify mathematically suspect curve-fitting
-        "rank_weights": {
-            "profit": 0.50,
-            "calmar": 0.25,
-            "sharpe": 0.25,
-        },  # Aggressive growth bias
-    },
-    "overheated_regime": {
-        "description": "High volatility, blow-off tops, violent wicks. Mandates strict trade caps and supreme risk-adjusted quality.",
-        "min_trades_per_day": 0.8,
-        "max_trades_per_day": 2.5,  # Strict ceiling to prevent over-trading in wild, directionless swings
-        "base_max_dd": 2.5,  # Tight capital preservation requirement
-        "dd_annual_expansion": 1.5,
-        "min_annual_sharpe": 1.5,  # Demands a higher statistical edge to offset extreme market slippage
-        "max_annual_sharpe": 3.5,
-        "rank_weights": {
-            "profit": 0.20,
-            "calmar": 0.40,
-            "sharpe": 0.40,
-        },  # Heavy bias toward smoothness and risk-control
-    },
-    "stagnant_regime": {
-        "description": "Sideways chop, low volume, false breakouts. Capital preservation and fee avoidance is priority #1.",
-        "min_trades_per_day": 0.0,  # Welcomes patient/quiet parameter sets
-        "max_trades_per_day": 0.8,  # Chokes frequency heavily to prevent fee bleed
-        "base_max_dd": 2.0,  # Chop shouldn't cause massive drawdowns; keeps stop-losses extremely tight
-        "dd_annual_expansion": 1.0,
-        "min_annual_sharpe": 0.5,  # Relaxed floor: surviving chop with any positive edge is a structural win
-        "max_annual_sharpe": 3.0,
-        "rank_weights": {
-            "profit": 0.15,
-            "calmar": 0.50,
-            "sharpe": 0.35,
-        },  # Massive bias toward the Calmar ratio (Return vs Pain)
-    },
-}
+with open("TradingModule/Jobs/coins_regimes.json", "r") as f:
+    REGIME_CONFIGS = json.load(f)
 
 
 def AnalyzeValidationResults(base_dir, regime, top_n_show=10):

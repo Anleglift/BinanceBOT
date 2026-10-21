@@ -180,6 +180,8 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 
+Commands.sh
+
 AnalysisModule/TempFiles/*
 AnalysisModule/ValidationsResults/*
 AnalysisModule/AnalysisResults/*
