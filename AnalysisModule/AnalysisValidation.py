@@ -254,9 +254,6 @@ def AnalyzePreparedWindow(
         final_coins_df = coins_df[coins_df["Date"] == str(chunks[-1][2])].copy()
         final_coins_df.to_parquet(output_folder / "FinalCoins.parquet", index=False)
 
-    print(
-        f"Validated Region {PARAMETERS} -> Profit: {final_summary['Total_Profit_Percent']:.2f}% | Max DD: {maximum_drawdown:.2f}%"
-    )
     return summary_df, coins_df, state
 
 

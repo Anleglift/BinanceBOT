@@ -182,6 +182,8 @@ cython_debug/
 
 Commands.sh
 
+Logs/*
+
 AnalysisModule/TempFiles/*
 AnalysisModule/ValidationsResults/*
 AnalysisModule/AnalysisResults/*

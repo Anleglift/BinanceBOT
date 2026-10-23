@@ -6,6 +6,7 @@ import urllib.parse
 import numpy as np
 import websockets
 import requests
+import builtins
 import hashlib
 import asyncpg
 import asyncio
@@ -13,6 +14,17 @@ import hmac
 import json
 import time
 import os
+
+# Override the default print to include the datetime for each print.
+_original_print = builtins.print
+
+
+def print(*args, **kwargs):
+    now = datetime.now(timezone.utc).strftime("[%Y-%m-%d %H:%M:%S UTC]")
+    _original_print(f"{now}", *args, **kwargs)
+
+
+builtins.print = print
 
 load_dotenv()
 
@@ -134,6 +146,9 @@ class BinanceBOT:
         self.grace_period = 2
         self.buckets = {}
 
+        # Purely statistics oriented variable.
+        self.current_price = np.zeros(self.size, dtype=np.float64)
+
         # Coin variables
         self.phase = np.zeros(self.size, dtype=np.int8)
 
@@ -231,11 +246,16 @@ class BinanceBOT:
         """
 
         result = await con.fetchrow(
-            "SELECT * FROM strategy_config WHERE id = (SELECT MAX(id) FROM strategy_config)",
+            "SELECT * FROM strategy_config WHERE target_regime = $1 ORDER BY id DESC LIMIT 1",
+            *(self.regime,),
         )
         if not result:
-            await con.execute(query, *DEFAULT_CONFIG.values())
-            return
+            result = await con.fetchrow(
+                "SELECT * FROM strategy_config WHERE id = (SELECT MAX(id) FROM strategy_config)",
+            )
+            if not result:
+                await con.execute(query, *DEFAULT_CONFIG.values())
+                return
 
         self.sd = result["sd"]
         self.gd = result["gd"]
@@ -431,6 +451,8 @@ class BinanceBOT:
     @handle_errors(func_name="ProcessSignal")
     async def ProcessSignal(self, coin, price):
         """Live Execution Logic Mirroring the Numba State Machine"""
+        self.current_price[coin] = price
+
         if self.reference[coin] == 0:
             self.reference[coin] = self.lowest[coin] = self.highest[coin] = price
             return
@@ -634,7 +656,7 @@ class BinanceBOT:
     @restart_on_error(loop_name="BulkUpdates")
     async def SyncStream(self):
         while True:
-            await asyncio.sleep(6 * 5)
+            await asyncio.sleep(60 * 10)
 
             async with self.db_pool.acquire() as con:
                 await self.InitializeCrons(con)
@@ -678,6 +700,7 @@ class BinanceBOT:
                     self.market_lowest[data["id"]],
                     bool(self.crashing[data["id"]]),
                     update_time,
+                    self.current_price[data["id"]],
                 )
                 for _, data in self.COIN_CONFIGS.items()
             ]
@@ -685,7 +708,8 @@ class BinanceBOT:
             await self.database_queue.put(
                 {
                     "query": f"""UPDATE coin_state SET phase = $2, reference = $3, lowest = $4, highest = $5, money_to_invest = $6, 
-                    invested_money = $7, shares = $8, market_reference = $9, market_lowest = $10, crashing = $11, updated_at = $12
+                    invested_money = $7, shares = $8, market_reference = $9, market_lowest = $10, crashing = $11, updated_at = $12,
+                    current_price = $13
                     WHERE coin_id = $1""",
                     "args": coin_state_data,
                 }
@@ -728,7 +752,14 @@ class BinanceBOT:
                 total_qty = float(asset_info["free"]) + float(asset_info["locked"])
 
                 if asset == "USDT":
-                    self.free_funds = total_qty
+                    self.free_funds = total_qty * (
+                        float(
+                            self.CONFIGS[self.regime][
+                                "active_allocation_percentage_of_free_capital"
+                            ]
+                        )
+                        / 100
+                    )
                 elif f"{asset}USDT" in self.COIN_CONFIGS:
                     coin_id = self.COIN_CONFIGS[f"{asset}USDT"]["id"]
                     self.shares[coin_id] = total_qty

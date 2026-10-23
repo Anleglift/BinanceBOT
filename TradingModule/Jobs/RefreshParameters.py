@@ -31,8 +31,8 @@ def RefreshParameters():
     FetchLastNDays(30)
 
     # Create the initial Detailed search region and get the current regime.
-    REGIONS = InitializeOriginalSearchRegion()
     Regime = FetchRegime()
+    REGIONS = InitializeOriginalSearchRegion(Regime)
 
     try:
         # Starting the full fletched analysis.
@@ -64,7 +64,8 @@ def RefreshParameters():
         InsertNewStrategy(
             Path(
                 f"TradingModule/ValidationsResults/{window_ids[0]}/Validation_Leaderboard_{Regime}.csv"
-            )
+            ),
+            Regime,
         )
 
     except Exception as e:
@@ -131,16 +132,22 @@ def FetchRegime():
     return regime
 
 
-def InitializeOriginalSearchRegion():
+def InitializeOriginalSearchRegion(regime):
     database_url = os.getenv("DATABASE_URL")
     with psycopg2.connect(
         database_url, cursor_factory=psycopg2.extras.RealDictCursor
     ) as conn:
         with conn.cursor() as con:
             con.execute(
-                "SELECT * FROM strategy_config WHERE id = (SELECT MAX(id) FROM strategy_config)"
+                "SELECT * FROM strategy_config WHERE target_regime = %s ORDER BY id DESC LIMIT 1",
+                (regime,),
             )
             result = con.fetchone()
+            if result is None:
+                con.execute(
+                    "SELECT * FROM strategy_config WHERE id = (SELECT MAX(id) FROM strategy_config)"
+                )
+                result = con.fetchone()
 
             sd = float(result.get("sd"))
             gd = float(result.get("gd"))
@@ -220,7 +227,7 @@ def RunFinalValidations(run_root, window_ids):
         )
 
 
-def InsertNewStrategy(CSV):
+def InsertNewStrategy(CSV, regime):
     df = pd.read_csv(CSV)
 
     new_parameters = (
@@ -230,6 +237,7 @@ def InsertNewStrategy(CSV):
         int(df["MIN_MC"].iloc[0]),
         int(df["MAX_MC"].iloc[0]),
         500.0,
+        regime,
     )
 
     print(new_parameters)
@@ -239,7 +247,7 @@ def InsertNewStrategy(CSV):
     ) as conn:
         with conn.cursor() as con:
             con.execute(
-                "INSERT INTO strategy_config (sd, gi, gd, min_mc, max_mc, starting_money) VALUES (%s, %s, %s, %s, %s, %s)",
+                "INSERT INTO strategy_config (sd, gi, gd, min_mc, max_mc, starting_money, target_regime) VALUES (%s, %s, %s, %s, %s, %s, %s)",
                 new_parameters,
             )
 

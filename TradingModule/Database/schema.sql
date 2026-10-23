@@ -11,7 +11,9 @@ CREATE TABLE IF NOT EXISTS strategy_config (
 
     starting_money NUMERIC(30, 12) NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
+    
+    target_regime VARCHAR(100),
+    
     CHECK (min_mc >= 0),
     CHECK (max_mc >= min_mc),
     CHECK (starting_money > 0)
@@ -44,9 +46,10 @@ CREATE TABLE IF NOT EXISTS coins (
 -- Last know state of each coin
 CREATE TABLE IF NOT EXISTS coin_state (
     coin_id SMALLINT NOT NULL REFERENCES coins(id),
-
+    
     phase SMALLINT NOT NULL DEFAULT 0,
 
+    current_price DOUBLE PRECISION,
     reference DOUBLE PRECISION,
     lowest DOUBLE PRECISION,
     highest DOUBLE PRECISION,
