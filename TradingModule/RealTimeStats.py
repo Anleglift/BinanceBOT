@@ -610,7 +610,7 @@ class BinanceBOT:
 
             # 1. Extract TOTAL executed amounts from Binance (ignores partial fill fragmenting)
             executed_qty = float(response["executedQty"])
-            spent_usdt = float(response["cummulativeQuoteQty"])
+            spent_USDC = float(response["cummulativeQuoteQty"])
 
             # 2. Extract commissions paid from all partial fills combined
             fills = response.get("fills", [])
@@ -619,15 +619,15 @@ class BinanceBOT:
 
             # Immediate local memory updates prior to HTTP balance query
             if action == "BUY":
-                self.free_funds -= spent_usdt
-                if commission_asset == symbol.replace("USDT", ""):
+                self.free_funds -= spent_USDC
+                if commission_asset == symbol.replace("USDC", ""):
                     self.shares[coin] = executed_qty - total_commission
                 else:
                     self.shares[coin] = executed_qty
-                self.invested_money[coin] = spent_usdt
+                self.invested_money[coin] = spent_USDC
             elif action == "SELL":
-                self.money_to_invest[coin] = spent_usdt
-                self.free_funds += spent_usdt
+                self.money_to_invest[coin] = spent_USDC
+                self.free_funds += spent_USDC
                 self.invested_money[coin] = 0.0
                 self.shares[coin] = 0.0
 
@@ -642,9 +642,9 @@ class BinanceBOT:
                         coin,
                         datetime.now(timezone.utc),
                         action,
-                        spent_usdt / executed_qty if executed_qty > 0 else price,
+                        spent_USDC / executed_qty if executed_qty > 0 else price,
                         executed_qty,
-                        spent_usdt,
+                        spent_USDC,
                         json.dumps(response),
                         total_commission,
                         commission_asset,
@@ -746,13 +746,14 @@ class BinanceBOT:
                 if self.phase[self.COIN_CONFIGS[symbol]["id"]] == 2:
                     Bought_Active_Coins += 1
 
+        self.free_funds = 0
         if "balances" in data:
             for asset_info in data["balances"]:
                 asset = asset_info["asset"]
                 total_qty = float(asset_info["free"]) + float(asset_info["locked"])
 
-                if asset == "USDT":
-                    self.free_funds = total_qty * (
+                if asset == "USDC" or asset == "USDT":
+                    self.free_funds += total_qty * (
                         float(
                             self.CONFIGS[self.regime][
                                 "active_allocation_percentage_of_free_capital"
@@ -760,11 +761,11 @@ class BinanceBOT:
                         )
                         / 100
                     )
-                elif f"{asset}USDT" in self.COIN_CONFIGS:
-                    coin_id = self.COIN_CONFIGS[f"{asset}USDT"]["id"]
+                elif f"{asset}USDC" in self.COIN_CONFIGS:
+                    coin_id = self.COIN_CONFIGS[f"{asset}USDC"]["id"]
                     self.shares[coin_id] = total_qty
 
-                    # Multiply shares by reference price to store approximate USDT invested value
+                    # Multiply shares by reference price to store approximate USDC invested value
                     if self.reference[coin_id] > 0:
                         self.invested_money[coin_id] = (
                             total_qty * self.reference[coin_id]

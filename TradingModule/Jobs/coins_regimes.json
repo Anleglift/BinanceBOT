@@ -3,119 +3,119 @@
         "description": "Macro downtrend and cascading liquidations. Restricts trading almost entirely, focusing capital exclusively on blue-chip majors to capture extreme, generational panic dips while keeping cash as the primary asset.",
         "active_allocation_percentage_of_free_capital": 20.0,
         "coins": {
-            "BTCUSDT": {
+            "BTCUSDC": {
                 "id": 0,
                 "active": true
             },
-            "ETHUSDT": {
+            "ETHUSDC": {
                 "id": 1,
                 "active": true
             },
-            "BNBUSDT": {
+            "BNBUSDC": {
                 "id": 2,
                 "active": false
             },
-            "XRPUSDT": {
+            "XRPUSDC": {
                 "id": 3,
                 "active": false
             },
-            "LTCUSDT": {
+            "LTCUSDC": {
                 "id": 4,
                 "active": false
             },
-            "SOLUSDT": {
+            "SOLUSDC": {
                 "id": 5,
                 "active": false
             },
-            "AVAXUSDT": {
+            "AVAXUSDC": {
                 "id": 6,
                 "active": false
             },
-            "LINKUSDT": {
+            "LINKUSDC": {
                 "id": 7,
                 "active": false
             },
-            "ADAUSDT": {
+            "ADAUSDC": {
                 "id": 8,
                 "active": false
             },
-            "DOTUSDT": {
+            "DOTUSDC": {
                 "id": 9,
                 "active": false
             },
-            "NEARUSDT": {
+            "NEARUSDC": {
                 "id": 10,
                 "active": false
             },
-            "UNIUSDT": {
+            "UNIUSDC": {
                 "id": 11,
                 "active": false
             },
-            "AAVEUSDT": {
+            "AAVEUSDC": {
                 "id": 12,
                 "active": false
             },
-            "SUIUSDT": {
+            "SUIUSDC": {
                 "id": 13,
                 "active": false
             },
-            "APTUSDT": {
+            "APTUSDC": {
                 "id": 14,
                 "active": false
             },
-            "DOGEUSDT": {
+            "DOGEUSDC": {
                 "id": 15,
                 "active": false
             },
-            "SHIBUSDT": {
+            "SHIBUSDC": {
                 "id": 16,
                 "active": false
             },
-            "PEPEUSDT": {
+            "PEPEUSDC": {
                 "id": 17,
                 "active": false
             },
-            "WIFUSDT": {
+            "WIFUSDC": {
                 "id": 18,
                 "active": false
             },
-            "BONKUSDT": {
+            "BONKUSDC": {
                 "id": 19,
                 "active": false
             },
-            "FLOKIUSDT": {
+            "FLOKIUSDC": {
                 "id": 20,
                 "active": false
             },
-            "ORDIUSDT": {
+            "ORDIUSDC": {
                 "id": 21,
                 "active": false
             },
-            "JUPUSDT": {
+            "JUPUSDC": {
                 "id": 22,
                 "active": false
             },
-            "ENAUSDT": {
+            "ENAUSDC": {
                 "id": 23,
                 "active": false
             },
-            "PENDLEUSDT": {
+            "PENDLEUSDC": {
                 "id": 24,
                 "active": false
             },
-            "WLDUSDT": {
+            "WLDUSDC": {
                 "id": 25,
                 "active": false
             },
-            "TAOUSDT": {
+            "TAOUSDC": {
                 "id": 26,
                 "active": false
             },
-            "RUNEUSDT": {
+            "RUNEUSDC": {
                 "id": 27,
                 "active": false
             },
-            "INJUSDT": {
+            "INJUSDC": {
                 "id": 28,
                 "active": false
             }
@@ -139,119 +139,119 @@
         "description": "Defensive capital preservation. Focuses on deep-liquidity majors with minimal round-trip slippage. Memes and high-beta alts act purely as observers.",
         "active_allocation_percentage_of_free_capital": 60.0,
         "coins": {
-            "BTCUSDT": {
+            "BTCUSDC": {
                 "id": 0,
                 "active": true
             },
-            "ETHUSDT": {
+            "ETHUSDC": {
                 "id": 1,
                 "active": true
             },
-            "BNBUSDT": {
+            "BNBUSDC": {
                 "id": 2,
                 "active": true
             },
-            "XRPUSDT": {
+            "XRPUSDC": {
                 "id": 3,
                 "active": true
             },
-            "LTCUSDT": {
+            "LTCUSDC": {
                 "id": 4,
                 "active": true
             },
-            "SOLUSDT": {
+            "SOLUSDC": {
                 "id": 5,
                 "active": true
             },
-            "AVAXUSDT": {
+            "AVAXUSDC": {
                 "id": 6,
                 "active": true
             },
-            "LINKUSDT": {
+            "LINKUSDC": {
                 "id": 7,
                 "active": true
             },
-            "ADAUSDT": {
+            "ADAUSDC": {
                 "id": 8,
                 "active": false
             },
-            "DOTUSDT": {
+            "DOTUSDC": {
                 "id": 9,
                 "active": false
             },
-            "NEARUSDT": {
+            "NEARUSDC": {
                 "id": 10,
                 "active": false
             },
-            "UNIUSDT": {
+            "UNIUSDC": {
                 "id": 11,
                 "active": false
             },
-            "AAVEUSDT": {
+            "AAVEUSDC": {
                 "id": 12,
                 "active": false
             },
-            "SUIUSDT": {
+            "SUIUSDC": {
                 "id": 13,
                 "active": false
             },
-            "APTUSDT": {
+            "APTUSDC": {
                 "id": 14,
                 "active": false
             },
-            "DOGEUSDT": {
+            "DOGEUSDC": {
                 "id": 15,
                 "active": false
             },
-            "SHIBUSDT": {
+            "SHIBUSDC": {
                 "id": 16,
                 "active": false
             },
-            "PEPEUSDT": {
+            "PEPEUSDC": {
                 "id": 17,
                 "active": false
             },
-            "WIFUSDT": {
+            "WIFUSDC": {
                 "id": 18,
                 "active": false
             },
-            "BONKUSDT": {
+            "BONKUSDC": {
                 "id": 19,
                 "active": false
             },
-            "FLOKIUSDT": {
+            "FLOKIUSDC": {
                 "id": 20,
                 "active": false
             },
-            "ORDIUSDT": {
+            "ORDIUSDC": {
                 "id": 21,
                 "active": false
             },
-            "JUPUSDT": {
+            "JUPUSDC": {
                 "id": 22,
                 "active": false
             },
-            "ENAUSDT": {
+            "ENAUSDC": {
                 "id": 23,
                 "active": false
             },
-            "PENDLEUSDT": {
+            "PENDLEUSDC": {
                 "id": 24,
                 "active": false
             },
-            "WLDUSDT": {
+            "WLDUSDC": {
                 "id": 25,
                 "active": false
             },
-            "TAOUSDT": {
+            "TAOUSDC": {
                 "id": 26,
                 "active": false
             },
-            "RUNEUSDT": {
+            "RUNEUSDC": {
                 "id": 27,
                 "active": false
             },
-            "INJUSDT": {
+            "INJUSDC": {
                 "id": 28,
                 "active": false
             }
@@ -275,119 +275,119 @@
         "description": "Aggressive growth. Shifts capital toward high-beta layer-1s and high-momentum meme coins to capture wide mean-reversion swings. Majors act as market anchors/observers.",
         "active_allocation_percentage_of_free_capital": 90.0,
         "coins": {
-            "BTCUSDT": {
+            "BTCUSDC": {
                 "id": 0,
                 "active": false
             },
-            "ETHUSDT": {
+            "ETHUSDC": {
                 "id": 1,
                 "active": false
             },
-            "BNBUSDT": {
+            "BNBUSDC": {
                 "id": 2,
                 "active": false
             },
-            "XRPUSDT": {
+            "XRPUSDC": {
                 "id": 3,
                 "active": false
             },
-            "LTCUSDT": {
+            "LTCUSDC": {
                 "id": 4,
                 "active": false
             },
-            "SOLUSDT": {
+            "SOLUSDC": {
                 "id": 5,
                 "active": true
             },
-            "AVAXUSDT": {
+            "AVAXUSDC": {
                 "id": 6,
                 "active": true
             },
-            "LINKUSDT": {
+            "LINKUSDC": {
                 "id": 7,
                 "active": false
             },
-            "ADAUSDT": {
+            "ADAUSDC": {
                 "id": 8,
                 "active": false
             },
-            "DOTUSDT": {
+            "DOTUSDC": {
                 "id": 9,
                 "active": false
             },
-            "NEARUSDT": {
+            "NEARUSDC": {
                 "id": 10,
                 "active": true
             },
-            "UNIUSDT": {
+            "UNIUSDC": {
                 "id": 11,
                 "active": false
             },
-            "AAVEUSDT": {
+            "AAVEUSDC": {
                 "id": 12,
                 "active": false
             },
-            "SUIUSDT": {
+            "SUIUSDC": {
                 "id": 13,
                 "active": true
             },
-            "APTUSDT": {
+            "APTUSDC": {
                 "id": 14,
                 "active": true
             },
-            "DOGEUSDT": {
+            "DOGEUSDC": {
                 "id": 15,
                 "active": true
             },
-            "SHIBUSDT": {
+            "SHIBUSDC": {
                 "id": 16,
                 "active": false
             },
-            "PEPEUSDT": {
+            "PEPEUSDC": {
                 "id": 17,
                 "active": true
             },
-            "WIFUSDT": {
+            "WIFUSDC": {
                 "id": 18,
                 "active": true
             },
-            "BONKUSDT": {
+            "BONKUSDC": {
                 "id": 19,
                 "active": false
             },
-            "FLOKIUSDT": {
+            "FLOKIUSDC": {
                 "id": 20,
                 "active": true
             },
-            "ORDIUSDT": {
+            "ORDIUSDC": {
                 "id": 21,
                 "active": false
             },
-            "JUPUSDT": {
+            "JUPUSDC": {
                 "id": 22,
                 "active": false
             },
-            "ENAUSDT": {
+            "ENAUSDC": {
                 "id": 23,
                 "active": false
             },
-            "PENDLEUSDT": {
+            "PENDLEUSDC": {
                 "id": 24,
                 "active": false
             },
-            "WLDUSDT": {
+            "WLDUSDC": {
                 "id": 25,
                 "active": false
             },
-            "TAOUSDT": {
+            "TAOUSDC": {
                 "id": 26,
                 "active": false
             },
-            "RUNEUSDT": {
+            "RUNEUSDC": {
                 "id": 27,
                 "active": false
             },
-            "INJUSDT": {
+            "INJUSDC": {
                 "id": 28,
                 "active": true
             }
@@ -411,119 +411,119 @@
         "description": "Peak market saturation and blow-off top defense. Restricts capital exposure and forces ultra-wide entry thresholds to protect profits during sudden leverage liquidations.",
         "active_allocation_percentage_of_free_capital": 50.0,
         "coins": {
-            "BTCUSDT": {
+            "BTCUSDC": {
                 "id": 0,
                 "active": true
             },
-            "ETHUSDT": {
+            "ETHUSDC": {
                 "id": 1,
                 "active": true
             },
-            "BNBUSDT": {
+            "BNBUSDC": {
                 "id": 2,
                 "active": true
             },
-            "XRPUSDT": {
+            "XRPUSDC": {
                 "id": 3,
                 "active": false
             },
-            "LTCUSDT": {
+            "LTCUSDC": {
                 "id": 4,
                 "active": false
             },
-            "SOLUSDT": {
+            "SOLUSDC": {
                 "id": 5,
                 "active": true
             },
-            "AVAXUSDT": {
+            "AVAXUSDC": {
                 "id": 6,
                 "active": true
             },
-            "LINKUSDT": {
+            "LINKUSDC": {
                 "id": 7,
                 "active": false
             },
-            "ADAUSDT": {
+            "ADAUSDC": {
                 "id": 8,
                 "active": false
             },
-            "DOTUSDT": {
+            "DOTUSDC": {
                 "id": 9,
                 "active": false
             },
-            "NEARUSDT": {
+            "NEARUSDC": {
                 "id": 10,
                 "active": false
             },
-            "UNIUSDT": {
+            "UNIUSDC": {
                 "id": 11,
                 "active": false
             },
-            "AAVEUSDT": {
+            "AAVEUSDC": {
                 "id": 12,
                 "active": false
             },
-            "SUIUSDT": {
+            "SUIUSDC": {
                 "id": 13,
                 "active": false
             },
-            "APTUSDT": {
+            "APTUSDC": {
                 "id": 14,
                 "active": false
             },
-            "DOGEUSDT": {
+            "DOGEUSDC": {
                 "id": 15,
                 "active": false
             },
-            "SHIBUSDT": {
+            "SHIBUSDC": {
                 "id": 16,
                 "active": false
             },
-            "PEPEUSDT": {
+            "PEPEUSDC": {
                 "id": 17,
                 "active": false
             },
-            "WIFUSDT": {
+            "WIFUSDC": {
                 "id": 18,
                 "active": false
             },
-            "BONKUSDT": {
+            "BONKUSDC": {
                 "id": 19,
                 "active": false
             },
-            "FLOKIUSDT": {
+            "FLOKIUSDC": {
                 "id": 20,
                 "active": false
             },
-            "ORDIUSDT": {
+            "ORDIUSDC": {
                 "id": 21,
                 "active": false
             },
-            "JUPUSDT": {
+            "JUPUSDC": {
                 "id": 22,
                 "active": false
             },
-            "ENAUSDT": {
+            "ENAUSDC": {
                 "id": 23,
                 "active": false
             },
-            "PENDLEUSDT": {
+            "PENDLEUSDC": {
                 "id": 24,
                 "active": false
             },
-            "WLDUSDT": {
+            "WLDUSDC": {
                 "id": 25,
                 "active": false
             },
-            "TAOUSDT": {
+            "TAOUSDC": {
                 "id": 26,
                 "active": false
             },
-            "RUNEUSDT": {
+            "RUNEUSDC": {
                 "id": 27,
                 "active": false
             },
-            "INJUSDT": {
+            "INJUSDC": {
                 "id": 28,
                 "active": false
             }

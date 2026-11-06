@@ -125,9 +125,7 @@ def FetchRegime():
         database_url, cursor_factory=psycopg2.extras.RealDictCursor
     ) as conn:
         with conn.cursor() as con:
-            con.execute(
-                "SELECT * FROM regime WHERE job_id = (SELECT MAX(job_id) FROM regime)"
-            )
+            con.execute("SELECT * FROM regime WHERE id = (SELECT MAX(id) FROM regime)")
             regime = con.fetchone()["current_regime"]
     return regime
 

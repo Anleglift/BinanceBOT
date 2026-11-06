@@ -24,11 +24,15 @@ CREATE TABLE IF NOT EXISTS regime (
     id BIGSERIAL PRIMARY KEY,
 
     current_regime VARCHAR(100) NOT NULL,
-
+    raw_regime VARCHAR(100) NOT NULL,
+    
     pro_bullish_percent DOUBLE PRECISION NOT NULL,
     pro_bearish_percent DOUBLE PRECISION NOT NULL,
+
     average_above_ema DOUBLE PRECISION NOT NULL,
+    
     average_adx DOUBLE PRECISION NOT NULL,
+    average_adx_threshold DOUBLE PRECISION, 
 
     inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
