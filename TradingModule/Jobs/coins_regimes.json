@@ -124,7 +124,7 @@
         "max_trades_per_day": 0.2,
         "base_max_dd": 1.5,
         "dd_annual_expansion": 0.5,
-        "min_annual_sharpe": 1.5,
+        "min_annual_sharpe": 0.0,
         "max_annual_sharpe": 4.0,
         "rank_weights": {
             "profit": 0.05,
@@ -133,7 +133,7 @@
         },
         "min_profit_threshold": 0.0,
         "decay_exponent": 0.5,
-        "min_core_points": 5
+        "min_core_points": 3
     },
     "stagnant_regime": {
         "description": "Defensive capital preservation. Focuses on deep-liquidity majors with minimal round-trip slippage. Memes and high-beta alts act purely as observers.",

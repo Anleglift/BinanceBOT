@@ -11,6 +11,7 @@ import psutil
 import atexit
 import heapq
 import math
+import json
 import os
 
 SYMBOLS_ID = {
@@ -67,7 +68,7 @@ for sym, idx in SYMBOLS_ID.items():
         SLIPPAGE_RATES[idx] = SLIPPAGE_MAP[sym]
 
 COINS_SHM, PRICES_SHM = None, None
-WORKER_COINS_TRADES, WORKER_PRICES_TRADES = None, None
+WORKER_COINS_TRADES, WORKER_PRICES_TRADES, WORKER_ACTIVE_COINS = None, None, None
 
 RESULT_COLUMNS = [
     "Window_ID",
@@ -88,6 +89,20 @@ RESULT_COLUMNS = [
     "Active_Coin_Count",
 ]
 
+with open("TradingModule/Jobs/coins_regimes.json", "r") as f:
+    REGIME_CONFIGS = json.load(f)
+
+def BuildActiveCoinMask(regime="bullish_regime"):
+    mask = np.ones(SIZE, dtype=np.bool_)
+    regime_data = REGIME_CONFIGS.get(regime)
+    if not regime_data or "coins" not in regime_data:
+        return mask
+    for coin_key, meta in regime_data["coins"].items():
+        # Normalize BTCUSDC -> BTCUSDT to match SYMBOLS_ID
+        usdt_sym = coin_key.replace("USDC", "USDT")
+        if usdt_sym in SYMBOLS_ID:
+            mask[SYMBOLS_ID[usdt_sym]] = bool(meta.get("active", True))
+    return mask
 
 def InitializeTradeState():
     """Function used in AnalysisValidation for coin statistics initialization."""
@@ -151,6 +166,7 @@ def ProcessTrades(
     entry_cost,
     portfolio_metrics,
     trade_metrics,
+    active_coins,
 ):
     for i in range(len(prices)):
         coin = coins[i]
@@ -178,8 +194,9 @@ def ProcessTrades(
             reference[coin] = lowest[coin] = highest[coin] = price
             market_reference[coin] = market_lowest[coin] = price
             initialized[coin] = True
-            portfolio_metrics[0] += INITIAL_MONEY
-            portfolio_metrics[1] = portfolio_metrics[0]
+            if active_coins[coin]:
+                portfolio_metrics[0] += INITIAL_MONEY
+                portfolio_metrics[1] = portfolio_metrics[0]
             continue
 
         # Pending action is BUY.
@@ -281,7 +298,7 @@ def ProcessTrades(
             if price < lowest[coin]:
                 lowest[coin] = price
             if (price - lowest[coin]) / lowest[coin] * 100.0 >= GI:
-                if MIN_MC <= market_crash_count <= MAX_MC:
+                if active_coins[coin] and MIN_MC <= market_crash_count <= MAX_MC:
                     pending_action[coin] = 1
                 else:
                     reference[coin] = lowest[coin] = highest[coin] = price
@@ -314,7 +331,7 @@ def _CalculateMarkedPortfolioNumba(
 
 
 @njit(cache=True)
-def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
+def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC, active_coins):
     # Initialize all of the np arrays used to track the data about the coins
 
     # Current phase the coin is in.
@@ -389,6 +406,7 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
         entry_cost,
         portfolio_metrics,
         trade_metrics,
+        active_coins
     )
 
     # Number of trades
@@ -415,33 +433,31 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC):
     return final_money, change_count, phase, initialized, max_dd, sharpe
 
 
-def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
+def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC, active_coins):
     try:
         final_money, change_count, phase, initialized, max_dd, sharpe = AnalyzeTrades(
-            WORKER_PRICES_TRADES, WORKER_COINS_TRADES, SD, GD, GI, MIN_MC, MAX_MC
+            WORKER_PRICES_TRADES, WORKER_COINS_TRADES, SD, GD, GI, MIN_MC, MAX_MC, active_coins
         )
 
-        active_coin_count = int(np.sum(initialized))
-        open_position_count = int(np.sum((phase == 2) & initialized))
-        if active_coin_count > 0:
-            # Open position percentage
-            open_position_rate = open_position_count / active_coin_count * 100.0
+        tradable_initialized = initialized & active_coins
+        active_coin_count = int(np.sum(tradable_initialized))
+        open_position_count = int(np.sum((phase == 2) & tradable_initialized))
 
-            # Average profit of all coins.
+        if active_coin_count > 0:
+            open_position_rate = open_position_count / active_coin_count * 100.0
             average_profit = float(
                 np.mean(
-                    (final_money[initialized] - INITIAL_MONEY) / INITIAL_MONEY * 100.0
+                    (final_money[tradable_initialized] - INITIAL_MONEY)
+                    / INITIAL_MONEY
+                    * 100.0
                 )
             )
-
-            # Calmar ratio = average profit / maximum drawdown
             calmar = average_profit / max_dd if max_dd > 0 else 0.0
         else:
-            # Default if no coins have been active
             open_position_rate = average_profit = calmar = 0.0
 
         # Total trade count
-        total_trade_count = int(np.sum(change_count[initialized]))
+        total_trade_count = int(np.sum(change_count[tradable_initialized]))
 
         return {
             "SD": float(SD),
@@ -463,7 +479,7 @@ def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC):
 
 
 def WorkerWrapper(args):
-    return AnalyzeHistoricalTrades(*args)
+    return AnalyzeHistoricalTrades(*args, WORKER_ACTIVE_COINS)
 
 
 def CleanupWorker():
@@ -474,13 +490,15 @@ def CleanupWorker():
         COINS_SHM.close()
 
 
-def InitializeWorker(shared_names, shapes, dtypes):
-    global WORKER_PRICES_TRADES, PRICES_SHM, WORKER_COINS_TRADES, COINS_SHM
+def InitializeWorker(shared_names, shapes, dtypes, active_coins):
+    global WORKER_PRICES_TRADES, PRICES_SHM, WORKER_COINS_TRADES, COINS_SHM, WORKER_ACTIVE_COINS
     PRICES_SHM = shared_memory.SharedMemory(name=shared_names[0])
     WORKER_PRICES_TRADES = np.ndarray(shapes[0], dtype=dtypes[0], buffer=PRICES_SHM.buf)
 
     COINS_SHM = shared_memory.SharedMemory(name=shared_names[1])
     WORKER_COINS_TRADES = np.ndarray(shapes[1], dtype=dtypes[1], buffer=COINS_SHM.buf)
+
+    WORKER_ACTIVE_COINS = active_coins
 
     # Automatically close shared memory buffers when worker process terminates
     atexit.register(CleanupWorker)
@@ -745,6 +763,7 @@ def AnalyzeWindow(
     BATCH,
     analysis_root="AnalysisResults",
     download_module="DownloadModule",
+    regime="bullish_regime"
 ):
     start = perf_counter()
     output_folder = Path(analysis_root) / FOLDER
@@ -814,10 +833,12 @@ def AnalyzeWindow(
 
         top_results, tie_breaker = [], 0
 
+        active_coins = BuildActiveCoinMask(regime)
+
         with Pool(
             processes=PROCESSES,
             initializer=InitializeWorker,
-            initargs=(SHARED_NAMES, SHARED_SHAPES, SHARED_DTYPES),
+            initargs=(SHARED_NAMES, SHARED_SHAPES, SHARED_DTYPES, active_coins),
         ) as pool:
             for i, Result in enumerate(
                 pool.imap_unordered(

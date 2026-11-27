@@ -104,3 +104,106 @@ CREATE TABLE IF NOT EXISTS bot_events (
     event VARCHAR(100) NOT NULL,
     details TEXT
 );
+
+ALTER TABLE coin_state
+    ADD COLUMN IF NOT EXISTS pending_action
+        SMALLINT NOT NULL DEFAULT 0
+        CHECK (pending_action BETWEEN 0 AND 2),
+
+    ADD COLUMN IF NOT EXISTS reconciliation_required
+        BOOLEAN NOT NULL DEFAULT FALSE,
+
+    ADD COLUMN IF NOT EXISTS account_shares
+        NUMERIC(30, 12) NOT NULL DEFAULT 0,
+
+    ADD COLUMN IF NOT EXISTS account_free_shares
+        NUMERIC(30, 12) NOT NULL DEFAULT 0,
+
+    ADD COLUMN IF NOT EXISTS account_synced_at
+        TIMESTAMPTZ;
+
+ALTER TABLE executed_trades
+    ADD COLUMN IF NOT EXISTS client_order_id
+        VARCHAR(36);
+
+CREATE UNIQUE INDEX IF NOT EXISTS
+    executed_trades_unique_order
+ON executed_trades (coin_id, binance_order_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS
+    executed_trades_unique_client_order
+ON executed_trades (client_order_id);
+
+CREATE TABLE IF NOT EXISTS order_journal (
+
+    client_order_id VARCHAR(36) PRIMARY KEY,
+
+    coin_id SMALLINT NOT NULL
+        REFERENCES coins(id),
+
+    symbol VARCHAR(20) NOT NULL,
+
+    strategy_config_id BIGINT NOT NULL
+        REFERENCES strategy_config(id),
+
+    side VARCHAR(4) NOT NULL
+        CHECK (side IN ('BUY', 'SELL')),
+
+    requested_quantity NUMERIC(30, 12),
+
+    requested_quote_qty NUMERIC(30, 12),
+
+    signal_price DOUBLE PRECISION NOT NULL,
+
+    status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+
+    exchange_status VARCHAR(30),
+
+    binance_order_id BIGINT,
+
+    response JSONB,
+
+    last_error TEXT,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CHECK (
+        status IN (
+            'PENDING',
+            'RECONCILE',
+            'APPLIED',
+            'REJECTED'
+        )
+    ),
+
+    CHECK (
+        (
+            side = 'BUY'
+            AND requested_quote_qty IS NOT NULL
+            AND requested_quote_qty > 0
+            AND requested_quantity IS NULL
+        )
+        OR
+        (
+            side = 'SELL'
+            AND requested_quantity IS NOT NULL
+            AND requested_quantity > 0
+            AND requested_quote_qty IS NULL
+        )
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS
+    order_journal_one_pending_per_coin
+ON order_journal (coin_id)
+WHERE status IN ('PENDING', 'RECONCILE');
+
+ALTER TABLE order_journal ADD COLUMN IF NOT EXISTS pre_state JSONB;
+
+ALTER TABLE executed_trades
+    ADD COLUMN IF NOT EXISTS cost_basis_released NUMERIC(30,12),
+    ADD COLUMN IF NOT EXISTS realized_pnl_before_third_asset_fees NUMERIC(30,12),
+    ADD COLUMN IF NOT EXISTS dust_quantity NUMERIC(30,12),
+    ADD COLUMN IF NOT EXISTS third_asset_fee BOOLEAN;

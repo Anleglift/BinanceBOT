@@ -742,6 +742,7 @@ def StartFullAnalysis(
                     batch_id,
                     analysis_root=str(run_root),
                     download_module=download_module,
+                    regime=regime,
                 )
 
         # Score + Find the best next 5D regions

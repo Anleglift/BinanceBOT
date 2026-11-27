@@ -16,6 +16,7 @@ from AnalysisModule.HistoricalAnalysis import (
     CalculateMarkedPortfolio,
     GenerateParameterValues,
     InitializeTradeState,
+    BuildActiveCoinMask,
     DetectTimestampUnit,
     LoadWindowTrades,
     SLIPPAGE_RATES,
@@ -29,14 +30,14 @@ from AnalysisModule.HistoricalAnalysis import (
 ID_SYMBOLS = {coin_id: symbol for symbol, coin_id in SYMBOLS_ID.items()}
 
 
-def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS):
+def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS, active_coins):
     """Compares the validation state against the HistoricalAnalysis search engine to ensure consistency."""
     SD, GD, GI, MIN_MC, MAX_MC = PARAMETERS
 
     # Run the core search engine simulation to get the baseline results
     search_final_money, search_change_count, search_phase, search_initialized, _, _ = (
         SearchAnalyzeTrades(
-            prices, coins, float(SD), float(GD), float(GI), int(MIN_MC), int(MAX_MC)
+            prices, coins, float(SD), float(GD), float(GI), int(MIN_MC), int(MAX_MC), active_coins
         )
     )
 
@@ -67,34 +68,35 @@ def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS):
         )
 
     # Calculate and return the average percentage profit across initialized coins
+    tradable_init = search_initialized & active_coins
     search_profit = (
         float(
             np.mean(
-                (search_final_money[search_initialized] - INITIAL_MONEY)
+                (search_final_money[tradable_init] - INITIAL_MONEY)
                 / INITIAL_MONEY
                 * 100.0
             )
         )
-        if np.any(search_initialized)
+        if np.any(tradable_init)
         else 0.0
     )
     return search_profit
 
 
-def BuildSnapshot(state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter):
-    """Extracts summary metrics and individual coin states for a specific date."""
+def BuildSnapshot(
+    state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter, active_coins
+):
     final_money = CalculateMarkedPortfolio(state)
     initialized = state["initialized"]
+    tradable_init = initialized & active_coins
     phase = state["phase"]
 
-    # Calculate active market participation metrics
-    active_coin_count = int(np.sum(initialized))
-    open_position_count = int(np.sum((phase == 2) & initialized))
-    total_trade_count = int(np.sum(state["change_count"][initialized]))
+    active_coin_count = int(np.sum(tradable_init))
+    open_position_count = int(np.sum((phase == 2) & tradable_init))
+    total_trade_count = int(np.sum(state["change_count"][tradable_init]))
 
-    # Compute portfolio performance if we have active coins
     if active_coin_count > 0:
-        total_portfolio = float(np.sum(final_money[initialized]))
+        total_portfolio = float(np.sum(final_money[tradable_init]))
         starting_capital = float(INITIAL_MONEY * active_coin_count)
         total_profit_percent = float(
             (total_portfolio - starting_capital) / starting_capital * 100.0
@@ -134,7 +136,7 @@ def BuildSnapshot(state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter):
     # Generate row data for each active coin for this specific date
     coin_rows = []
     for coin_id in range(SIZE):
-        if not initialized[coin_id]:
+        if not tradable_init[coin_id]:
             continue
         coin_rows.append(
             {
@@ -156,6 +158,7 @@ def AnalyzePreparedWindow(
     VERIFY_PARITY=False,
     SAVE_COIN_HISTORY=True,
     MODULE="AnalysisModule",
+    regime="bullish_regime",
 ):
     """Runs the trade simulation over a prepared time window and saves the performance results."""
     SD, GD, GI, MIN_MC, MAX_MC = PARAMETERS
@@ -170,6 +173,7 @@ def AnalyzePreparedWindow(
         prepared["END_DATE"],
     )
 
+    active_coins = BuildActiveCoinMask(regime)
     state = InitializeTradeState()
     crashing_counter = 0
     daily_summaries, daily_coin_rows = [], []
@@ -202,11 +206,12 @@ def AnalyzePreparedWindow(
             state["entry_cost"],
             state["portfolio_metrics"],
             state["trade_metrics"],
+            active_coins
         )
 
         # Build a daily snapshot of our portfolio and coin states
         summary, coin_rows = BuildSnapshot(
-            state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter
+            state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter, active_coins
         )
         daily_summaries.append(summary)
         if SAVE_COIN_HISTORY:
@@ -214,7 +219,7 @@ def AnalyzePreparedWindow(
 
     # Optional parity check against the C++/Numba search engine output
     search_profit = (
-        VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS)
+        VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS, active_coins)
         if VERIFY_PARITY
         else None
     )
@@ -364,7 +369,7 @@ def _init_worker(chunks, start_date, end_date, module):
 
 
 def _run_single_validation(args):
-    i, parameter, save_coin_history, module = args
+    i, parameter, save_coin_history, module, regime = args
     sd, gd, gi, min_mc, max_mc = parameter
 
     try:
@@ -375,6 +380,7 @@ def _run_single_validation(args):
             VERIFY_PARITY=False,
             SAVE_COIN_HISTORY=False,
             MODULE=module,
+            regime=regime,
         )
         return i, True, summary_df.iloc[-1].to_dict()
     except Exception as e:
@@ -391,6 +397,7 @@ def RunValidationSweep(
     PHASE="Fine",
     MC_STEP=1,
     STEP=0.5,
+    regime="bullish_regime",
 ):
     print(REGIONS_FILE)
     # Load the targeted parameter regions generated by the search algorithm[cite: 1]
@@ -461,13 +468,14 @@ def RunValidationSweep(
             VERIFY_PARITY=True,
             SAVE_COIN_HISTORY=SAVE_COIN_HISTORY,
             MODULE=MODULE,
+            regime=regime,
         )
         remaining_parameters = PARAMETERS[1:]
         start_index_offset = 1
 
     print("Starting parallel validation sweep...")
     tasks = [
-        (start_index_offset + idx, param, SAVE_COIN_HISTORY, MODULE)
+        (start_index_offset + idx, param, SAVE_COIN_HISTORY, MODULE, regime)
         for idx, param in enumerate(remaining_parameters)
     ]
     completed_count = start_index_offset
@@ -499,4 +507,5 @@ if __name__ == "__main__":
         VERIFY_FIRST_REGION=False,
         SAVE_COIN_HISTORY=False,
         STEP=0.05,
+        regime="bullish_regime",
     )

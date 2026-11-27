@@ -381,7 +381,7 @@ def AddGridCoordinates(data, Phase):
     return data
 
 
-def FindPromisingRegions5D(strategies, Phase, top_n=10):
+def FindPromisingRegions5D(strategies, Phase, top_n=10, min_core_points=3):
     data = AddGridCoordinates(strategies, Phase)
 
     data = ClassifyStrength(data)
@@ -398,7 +398,7 @@ def FindPromisingRegions5D(strategies, Phase, top_n=10):
 
     regions = BuildRegions(data, assignments, peaks, Phase)
 
-    regions = FilterRegions(regions, min_core_points=3)
+    regions = FilterRegions(regions, min_core_points=min_core_points)
 
     # We keep only the top_n regions.
     return regions.head(top_n).copy() if len(regions) > 0 else pd.DataFrame()
@@ -409,22 +409,38 @@ def ScoreStrategies(grouped, regime="bullish_regime", days_in_window=180):
 
     config = REGIME_THRESHOLDS.get(regime, REGIME_THRESHOLDS["bullish_regime"])
     min_trades_per_day = config["min_trades_per_day"]
+    max_trades_per_day = config.get("max_trades_per_day", 999.0)
     decay_exponent = config["decay_exponent"]
 
     grouped = grouped.copy()
-    min_required_trades = min_trades_per_day * days_in_window
-
     grouped["Evidence"] = np.sqrt(grouped["Winner_Rate"].clip(0.0, 1.0))
-    base_score = grouped["Mean_Sharpe"] * grouped["Mean_Calmar"] * grouped["Evidence"]
 
-    # Frequency penalty scaled by regime-specific decay exponent
-    trade_ratio = (grouped["Mean_Trade_Count"] / min_required_trades).clip(upper=1.0)
-    trade_multiplier = trade_ratio**decay_exponent
+    # Clamp negative metrics to 0.0 so two negative values never multiply into a positive score
+    safe_sharpe = grouped["Mean_Sharpe"].clip(lower=0.0)
+    safe_calmar = grouped["Mean_Calmar"].clip(lower=0.0)
+    base_score = safe_sharpe * safe_calmar * grouped["Evidence"]
+
+    # Frequency penalty for under-trading (when min_trades_per_day > 0)
+    if min_trades_per_day > 0.0 and days_in_window > 0:
+        min_required_trades = min_trades_per_day * days_in_window
+        trade_ratio = (grouped["Mean_Trade_Count"] / min_required_trades).clip(upper=1.0)
+        trade_multiplier = trade_ratio**decay_exponent
+    else:
+        trade_multiplier = 1.0
+
+    # Penalty for over-trading above the regime's daily trade ceiling
+    if max_trades_per_day < 999.0 and days_in_window > 0:
+        max_allowed_trades = max_trades_per_day * days_in_window
+        overtrade_mask = grouped["Mean_Trade_Count"] > max_allowed_trades
+        if overtrade_mask.any() and max_allowed_trades > 0:
+            over_ratio = (
+                max_allowed_trades / grouped.loc[overtrade_mask, "Mean_Trade_Count"]
+            ).clip(upper=1.0)
+            base_score.loc[overtrade_mask] *= over_ratio
 
     grouped["Strategy_Score"] = base_score * trade_multiplier
 
     return grouped
-
 
 def GroupStrategies(data, tested_window_count):
     """Group 5D parameter strategies that appear in multiple analyses/windows and get specific statistics."""
@@ -529,6 +545,9 @@ def ResultBias(
     numeric_columns = [
         *STRATEGY_COLUMNS,
         "Average_Profit",
+        "Max_Drawdown",
+        "Sharpe_Ratio",
+        "Calmar_Ratio",
         "Open_Position_Rate",
         "Total_Trade_Count",
     ]
@@ -537,12 +556,22 @@ def ResultBias(
 
     regime_cfg = REGIME_THRESHOLDS.get(regime, REGIME_THRESHOLDS["bullish_regime"])
     min_profit = regime_cfg["min_profit_threshold"]
+    max_dd_limit = regime_cfg["base_max_dd"]
+    min_sharpe = regime_cfg["min_annual_sharpe"]
+    min_core = regime_cfg.get("min_core_points", 3)
 
-    # Filter invalid strategies using the regime's profit floor
+    # Filter invalid strategies using the regime's thresholds and require >= 2 closed trades
     df = df.dropna(subset=[*numeric_columns, "Window_ID"]).copy()
     df = df[
-        (df["MIN_MC"] <= df["MAX_MC"]) & (df["Average_Profit"] >= min_profit)
+        (df["MIN_MC"] <= df["MAX_MC"])
+        & (df["Total_Trade_Count"] >= 2)
+        & (df["Average_Profit"] >= min_profit)
+        & (df["Max_Drawdown"] <= max_dd_limit)
+        & (df["Sharpe_Ratio"] >= min_sharpe)
     ].copy()
+
+    if len(df) == 0:
+        return []
 
     df = DeduplicateWindowStrategies(df, Phase)
 
@@ -552,11 +581,17 @@ def ResultBias(
         regime=regime,
         days_in_window=days_count,
     )
+
+    # Keep only strictly positive-scoring strategies so 0.0 scores never become CORE peaks
+    grouped = grouped[grouped["Strategy_Score"] > 0.0].copy()
+    if len(grouped) == 0:
+        return []
+
     grouped = grouped.sort_values(
         "Strategy_Score", ascending=False, kind="mergesort"
     ).reset_index(drop=True)
 
-    regions = FindPromisingRegions5D(grouped, Phase, top_n)
+    regions = FindPromisingRegions5D(grouped, Phase, top_n, min_core_points=min_core)
     if len(regions) == 0:
         return []
     regions = AddNextPhaseBounds(regions, Phase, region_padding_cells)
@@ -573,7 +608,6 @@ def ResultBias(
         .rename(columns=rename_map)
         .to_dict("records")
     )
-
 
 if __name__ == "__main__":
     ResultBias("Detailed", 10, analysis_root="TradingModule/AnalysisResults")

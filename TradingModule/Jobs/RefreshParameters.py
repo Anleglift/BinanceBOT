@@ -19,6 +19,20 @@ import os
 
 load_dotenv()
 
+def InsertDefensiveBearFallback(regime="bearish_regime"):
+    """Inserts ultra-selective capitulation-only parameters when no bear parameters pass validation."""
+    # High SD (6.0%) and high GI (12.0%) ensures entries only trigger on extreme flash-crash wicks
+    fallback_params = (6.0, 12.0, 3.0, 15, 29, 500.0, regime)
+    print(f"Inserting defensive bear fallback: {fallback_params}")
+    database_url = os.getenv("DATABASE_URL")
+    with psycopg2.connect(
+        database_url, cursor_factory=psycopg2.extras.RealDictCursor
+    ) as conn:
+        with conn.cursor() as con:
+            con.execute(
+                "INSERT INTO strategy_config (sd, gi, gd, min_mc, max_mc, starting_money, target_regime) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                fallback_params,
+            )
 
 def RefreshParameters():
     start = time.perf_counter()
@@ -49,7 +63,7 @@ def RefreshParameters():
         )
 
         # After the validation is done we determine the results for the found ranges.
-        RunFinalValidations(run_root, window_ids)
+        RunFinalValidations(run_root, window_ids, Regime)
 
         # Determine the best parameter set out of all the validated parameters.
         ValidationPath = Path(f"TradingModule/ValidationsResults/{window_ids[0]}")
@@ -69,7 +83,7 @@ def RefreshParameters():
         )
 
     except Exception as e:
-        print(f"No new parameters could be determined: {e}. Sticking with the old ones")
+        print(f"No new parameters could be determined: {e}.")
 
     end = time.perf_counter()
 
@@ -153,15 +167,17 @@ def InitializeOriginalSearchRegion(regime):
             min_mc = int(result.get("min_mc"))
             max_mc = int(result.get("max_mc"))
 
+            margin = 0.40 if regime == "bearish_regime" else 0.25
+
             # Proportional scaling factors (e.g., ±25% for percentage metrics)
-            min_sd = max(0.20, round(sd * 0.75, 2))  # e.g., 0.90 -> [0.68, 1.13]
-            max_sd = round(sd * 1.25, 2)
+            min_sd = max(0.20, round(sd * (1.0 - margin), 2))
+            max_sd = round(sd * (1.0 + margin), 2)
 
-            min_gd = max(0.50, round(gd * 0.75, 2))  # e.g., 4.25 -> [3.19, 5.31]
-            max_gd = round(gd * 1.25, 2)
+            min_gd = max(0.50, round(gd * (1.0 - margin), 2))
+            max_gd = round(gd * (1.0 + margin), 2)
 
-            min_gi = max(1.00, round(gi * 0.75, 2))  # e.g., 8.60 -> [6.45, 10.75]
-            max_gi = round(gi * 1.25, 2)
+            min_gi = max(1.00, round(gi * (1.0 - margin), 2))
+            max_gi = round(gi * (1.0 + margin), 2)
 
             # Absolute integer bounds for consensus counters
             min_min_mc = max(1, min_mc - 2)  # e.g., 3 -> [1, 5]
@@ -193,9 +209,9 @@ def InitializeOriginalSearchRegion(regime):
     return REGIONS
 
 
-def RunFinalValidations(run_root, window_ids):
+def RunFinalValidations(run_root, window_ids, Regime):
     regions = MakeDisjointSearchRegions(
-        ResultBias("Fine", 10, run_root, window_ids), "Fine"
+        ResultBias("Fine", 10, run_root, window_ids, regime=Regime), "Fine"
     )
 
     if len(regions) == 0:
@@ -222,6 +238,7 @@ def RunFinalValidations(run_root, window_ids):
             "Fine",
             1,
             0.05,
+            regime=Regime
         )
 
 
