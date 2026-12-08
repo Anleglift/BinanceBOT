@@ -245,6 +245,7 @@ class BinanceBOT:
             self.DatabaseStream(),
             self.ExecutionStream(),
             self.SyncStream(),
+            self.HealthMonitor(),
         )
 
     async def Initializations(self):
@@ -482,24 +483,133 @@ class BinanceBOT:
 
     @restart_on_error(loop_name="BinanceStream")
     async def BinanceStream(self):
-        # Robust WebSocket implementation with Keep-Alive Pings and Auto-Reconnects
+
+        required_fields = {
+            "s", "p", "q", "f", "l", "T"
+        }
+
         while True:
             try:
                 print("Connecting to Binance WebSocket...")
-                async with websockets.connect(
-                    self.url, ping_interval=20, ping_timeout=10
-                ) as ws:
-                    async for message in ws:
-                        await self.aggregate_queue.put(json.loads(message)["data"])
-            except Exception as e:
-                print(f"WebSocket Connection Lost: {e}. Reconnecting in 5 seconds...")
-                await asyncio.sleep(5)
 
+                async with websockets.connect(
+                    self.url,
+                    ping_interval=20,
+                    ping_timeout=10
+                ) as ws:
+
+                    print("[WEBSOCKET CONNECTED]")
+
+                    async for message in ws:
+
+                        payload = json.loads(message)
+
+                        data = payload.get("data", payload)
+
+                        if not isinstance(data, dict):
+                            print(
+                                f"[INVALID WEBSOCKET DATA] {data}"
+                            )
+                            continue
+
+                        event = data.get("e")
+
+                        # Handle scheduled Binance shutdowns.
+                        if event == "serverShutdown":
+                            print(
+                                "[SERVER SHUTDOWN] "
+                                "Reconnecting to Binance..."
+                            )
+                            break
+
+                        # Only aggregate trade events are allowed.
+                        if event != "aggTrade":
+                            print(
+                                f"[IGNORED WEBSOCKET EVENT] "
+                                f"{payload}"
+                            )
+                            continue
+
+                        # Validate required fields.
+                        if not required_fields.issubset(data):
+                            print(
+                                f"[INVALID AGG TRADE] {data}"
+                            )
+                            continue
+
+                        if data["s"] not in self.COIN_CONFIGS:
+                            print(
+                                f"[UNKNOWN SYMBOL] {data['s']}"
+                            )
+                            continue
+
+                        await self.aggregate_queue.put(data)
+
+            except Exception as e:
+                print(
+                    f"[WEBSOCKET DISCONNECTED] "
+                    f"{type(e).__name__}: {e}"
+                )
+
+            await asyncio.sleep(5)
+
+    async def HealthMonitor(self):
+
+        while True:
+
+            await asyncio.sleep(30)
+
+            now = time.time() + self.time_offset / 1000.0
+
+            ages = now - self.last_price_second
+
+            fresh = (ages >= 0) & (ages <= 30)
+
+            stale_active = np.flatnonzero(self.active & ~fresh)
+
+            for coin_id in stale_active:
+                print(
+                    f"[STALE ACTIVE] "
+                    f"{self.id_to_symbol[coin_id]}: "
+                    f"price={self.current_price[coin_id]:.8f}, "
+                    f"age={ages[coin_id]:.2f}s"
+                )
+
+            active = self.active
+            opened = self.phase == 2
+
+            print(
+                f"[PRICE HEALTH] "
+                f"all={np.sum(fresh)}/{self.size}, "
+                f"active={np.sum(fresh & active)}/{np.sum(active)}, "
+                f"positions={np.sum(fresh & opened)}/{np.sum(opened)}"
+            )
+
+            print(
+                f"[HEALTH] "
+                f"aggregate_queue={self.aggregate_queue.qsize()}, "
+                f"update_queue={self.update_queue.qsize()}, "
+                f"execution_queue={self.execution_queue.qsize()}, "
+                f"database_queue={self.database_queue.qsize()}, "
+                f"fresh_coins={np.sum((ages >= 0) & (ages <= 30))}"
+                f"/{self.size}"
+            )
+            
     @restart_on_error(loop_name="AggregateStream")
     async def AggregateStream(self):
         last_processed_second = None
         while True:
             data = await self.aggregate_queue.get()
+
+            if (
+                not isinstance(data, dict)
+                or data.get("e") != "aggTrade"
+                or not {"s", "p", "q", "f", "l", "T"}.issubset(data)
+                or data["s"] not in self.COIN_CONFIGS
+            ):
+                print(f"[INVALID AGGREGATION DATA] {data}")
+                continue
+
             coin_id, price, quantity, trades = (
                 self.COIN_CONFIGS[data["s"]]["id"],
                 float(data["p"]),
@@ -1414,7 +1524,14 @@ class BinanceBOT:
             amount = Decimal(adjusted)
             available = Decimal(str(self.account_free_shares[coin]))
             if not amount.is_finite() or not available.is_finite() or amount <= 0 or amount > available:
-                await self.FlagLocalIssue(coin, "SELL quantity unavailable")
+                await self.FlagLocalIssue(
+                    coin,
+                    f"SELL quantity unavailable: "
+                    f"requested={amount}, "
+                    f"available={available}, "
+                    f"bot_shares={self.shares[coin]}, "
+                    f"account_shares={self.account_shares[coin]}"
+                )
                 return
             data["quantity"] = amount
         else:
@@ -1583,6 +1700,57 @@ class BinanceBOT:
                                 config["id"],
                             )
 
+    async def GetValuationPrices(self, symbols):
+        if not symbols:
+            return {}
+
+        url = self.order_url.replace(
+            "/order", "/ticker/bookTicker"
+        )
+
+        try:
+            started = time.monotonic()
+
+            response = await asyncio.to_thread(
+                requests.get,
+                url,
+                params={
+                    "symbols": json.dumps(symbols)
+                },
+                timeout=5
+            )
+
+            response.raise_for_status()
+
+            if time.monotonic() - started > 5:
+                raise RuntimeError("Slow valuation response")
+
+            data = response.json()
+
+            prices = {}
+
+            for item in data:
+                price = float(item["bidPrice"])
+                quantity = float(item["bidQty"])
+
+                if (
+                    np.isfinite(price)
+                    and price > 0
+                    and np.isfinite(quantity)
+                    and quantity > 0
+                ):
+                    prices[item["symbol"]] = price
+
+            return prices
+
+        except Exception as exc:
+            print(
+                f"[VALUATION REQUEST FAILED] "
+                f"{type(exc).__name__}: {exc}"
+            )
+
+            return {}
+    
     @handle_errors(fallback_value=False,func_name="MoneyRequest")
     async def MoneyRequest(self):
         """Queries Binance account balances and reconciles them with local state."""
@@ -1638,36 +1806,73 @@ class BinanceBOT:
         locked_usdc = usdc["locked"]
 
         open_positions = self.phase == 2
+        open_ids = np.flatnonzero(open_positions)
 
-        now = (
-            time.time()
-            + self.time_offset / 1000.0
+        now = time.time() + self.time_offset / 1000.0
+
+        price_ages = now - self.last_price_second[open_ids]
+
+        # Independent copy: never modify strategy prices.
+        open_prices = self.current_price[open_ids].copy()
+
+        valid_mask = (
+            np.isfinite(open_prices)
+            & (open_prices > 0)
+            & (price_ages >= 0)
+            & (price_ages <= 30)
         )
 
-        price_ages = (
-            now - self.last_price_second[open_positions]
-        )
+        # Identify open positions without recent VWAP prices.
+        stale_indices = np.flatnonzero(~valid_mask)
 
-        open_prices = self.current_price[open_positions]
+        if len(stale_indices) > 0:
 
-        valid_prices = (
-            np.all(np.isfinite(open_prices))
-            and np.all(open_prices > 0)
-            and np.all(price_ages >= 0)
-            and np.all(price_ages <= 30)
-        )
+            stale_symbols = [
+                self.id_to_symbol[open_ids[i]]
+                for i in stale_indices
+            ]
 
-        if not valid_prices:
-            self.free_funds = 0.0
-            print(
-                "[ALLOCATION BLOCKED] "
-                "Open position prices are unavailable or stale"
+            fallback_prices = await self.GetValuationPrices(
+                stale_symbols
             )
+
+            for i in stale_indices:
+
+                symbol = self.id_to_symbol[open_ids[i]]
+
+                fallback_price = fallback_prices.get(symbol)
+
+                if fallback_price is not None:
+
+                    open_prices[i] = fallback_price
+                    valid_mask[i] = True
+
+                    print(
+                        f"[VALUATION FALLBACK] {symbol}: "
+                        f"bid={fallback_price}, "
+                        f"VWAP age={price_ages[i]:.2f}s"
+                    )
+
+        # Block allocation only if both price sources fail.
+        if not np.all(valid_mask):
+
+            self.free_funds = 0.0
+
+            unavailable = [
+                self.id_to_symbol[open_ids[i]]
+                for i in np.flatnonzero(~valid_mask)
+            ]
+
+            print(
+                f"[ALLOCATION BLOCKED] "
+                f"No valid valuation for {unavailable}"
+            )
+
         else:
+
             position_value = float(
                 np.sum(
-                    self.shares[open_positions]
-                    * open_prices
+                    self.shares[open_ids] * open_prices
                 )
             )
 

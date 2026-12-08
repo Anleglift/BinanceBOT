@@ -13,7 +13,7 @@ import shutil
 import json
 import math
 
-PIPELINE_VERSION = "7"
+PIPELINE_VERSION = "8"
 DEFAULT_LATEST_WINDOW_END = "2026-10-04"
 DEFAULT_ANALYSIS_ROOT = "AnalysisModule/AnalysisResults"
 

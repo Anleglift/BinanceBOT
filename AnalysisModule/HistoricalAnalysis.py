@@ -122,7 +122,7 @@ def InitializeTradeState():
         "pending_action": np.zeros(SIZE, dtype=np.int8),
         "entry_cost": np.zeros(SIZE, dtype=np.float64),
         "portfolio_metrics": np.zeros(3, dtype=np.float64),
-        "trade_metrics": np.zeros(3, dtype=np.float64),
+        "trade_metrics": np.zeros(10, dtype=np.float64),
     }
 
 
@@ -137,6 +137,39 @@ def CalculateMarkedPortfolio(state):
         * (1.0 - TRADING_FEE)
     )
     return final_money
+
+
+def SummarizeTradeMetrics(metrics):
+    """Closed-trade statistics; returns are percentages, P&L is quote currency."""
+    n, wins, losses = int(metrics[0]), int(metrics[3]), int(metrics[4])
+    gross_profit, gross_loss = float(metrics[5]), float(metrics[6])
+    return {
+        "Winning_Trades": wins,
+        "Losing_Trades": losses,
+        "Breakeven_Trades": n - wins - losses,
+        "Win_Rate_Percent": 100.0 * wins / n if n else 0.0,
+        "Expectancy_Percent": 100.0 * float(metrics[1]) if n else 0.0,
+        "Gross_Profit": gross_profit,
+        "Gross_Loss": gross_loss,
+        "Average_Winner": gross_profit / wins if wins else 0.0,
+        "Average_Loser": gross_loss / losses if losses else 0.0,
+        "Profit_Factor": gross_profit / gross_loss if gross_loss else (
+            float("inf") if gross_profit > 0 else float("nan")
+        ),
+        "Max_Losing_Streak": int(metrics[8]),
+    }
+
+
+@njit(cache=True, inline="always")
+def UpdatePortfolioDrawdown(portfolio_metrics):
+    equity = portfolio_metrics[0]
+    if equity > portfolio_metrics[1]:
+        portfolio_metrics[1] = equity
+    peak = portfolio_metrics[1]
+    if peak > 0.0:
+        drawdown = (peak - equity) / peak
+        if drawdown > portfolio_metrics[2]:
+            portfolio_metrics[2] = drawdown
 
 
 @njit(cache=True)
@@ -168,35 +201,34 @@ def ProcessTrades(
     trade_metrics,
     active_coins,
 ):
+    # All active allocations exist as cash before the first market tick.
+    # The same metrics array is retained across daily validation chunks.
+    if portfolio_metrics[1] == 0.0:
+        initial_capital = INITIAL_MONEY * np.sum(active_coins)
+        portfolio_metrics[0] = initial_capital
+        portfolio_metrics[1] = initial_capital
+
     for i in range(len(prices)):
         coin = coins[i]
         price = prices[i]
 
-        # Calculating the old and new value of the coin's portfolio.
-        old_val = money[coin] if phase[coin] != 2 else shares[coin] * last_price[coin]
+        # Mark open positions to estimated net liquidation value.
+        liquidation_factor = (1.0 - slippage[coin]) * (1.0 - TRADING_FEE)
+        old_val = (money[coin] if phase[coin] != 2 else
+                   shares[coin] * last_price[coin] * liquidation_factor)
         last_price[coin] = price
-        new_val = money[coin] if phase[coin] != 2 else shares[coin] * price
+        new_val = (money[coin] if phase[coin] != 2 else
+                   shares[coin] * price * liquidation_factor)
 
-        # If the coin is initialized we check/update the portfolio high and maximum drawdown.
-        if initialized[coin]:
+        if initialized[coin] and active_coins[coin]:
             portfolio_metrics[0] += new_val - old_val
-            if portfolio_metrics[0] > portfolio_metrics[1]:
-                portfolio_metrics[1] = portfolio_metrics[0]
-            else:
-                dd = (portfolio_metrics[1] - portfolio_metrics[0]) / portfolio_metrics[
-                    1
-                ]
-                if dd > portfolio_metrics[2]:
-                    portfolio_metrics[2] = dd
+            UpdatePortfolioDrawdown(portfolio_metrics)
 
         # We initialize the coin.
         if not initialized[coin]:
             reference[coin] = lowest[coin] = highest[coin] = price
             market_reference[coin] = market_lowest[coin] = price
             initialized[coin] = True
-            if active_coins[coin]:
-                portfolio_metrics[0] += INITIAL_MONEY
-                portfolio_metrics[1] = portfolio_metrics[0]
             continue
 
         # Pending action is BUY.
@@ -217,7 +249,8 @@ def ProcessTrades(
 
             # No more pending action and we update the coin's total portfolio value.
             pending_action[coin] = 0
-            portfolio_metrics[0] += shares[coin] * price - new_val
+            portfolio_metrics[0] += shares[coin] * price * liquidation_factor - new_val
+            UpdatePortfolioDrawdown(portfolio_metrics)
             continue
 
         # Pending action is SELL.
@@ -243,6 +276,21 @@ def ProcessTrades(
             delta2 = trade_ret - trade_metrics[1]
             trade_metrics[2] += delta * delta2
 
+            # Net realized P&L and exit-order losing streak across the portfolio.
+            trade_pnl = trade_gross - entry_cost[coin]
+            trade_metrics[9] += trade_ret
+            if trade_pnl > 0.0:
+                trade_metrics[3] += 1.0
+                trade_metrics[5] += trade_pnl
+                trade_metrics[7] = 0.0
+            elif trade_pnl < 0.0:
+                trade_metrics[4] += 1.0
+                trade_metrics[6] -= trade_pnl
+                trade_metrics[7] += 1.0
+                trade_metrics[8] = max(trade_metrics[8], trade_metrics[7])
+            else:
+                trade_metrics[7] = 0.0
+
             # Update the available ammount of money for the coin and the shares to 0.
             money[coin] = trade_gross
             shares[coin] = 0.0
@@ -259,6 +307,7 @@ def ProcessTrades(
             # No pending action and update the coin's portfolio.
             pending_action[coin] = 0
             portfolio_metrics[0] += money[coin] - new_val
+            UpdatePortfolioDrawdown(portfolio_metrics)
             continue
 
         # Market crash counter logic
@@ -377,8 +426,10 @@ def AnalyzeTrades(prices, coins, SD, GD, GI, MIN_MC, MAX_MC, active_coins):
     # Trade metrics used to calculate the sharpe ratio using the Welford's algorithm.
     # - index 0: number of closed trades.
     # - index 1: running mean return.
-    # - index 2: running variance for the Sharpe Ratio.
-    trade_metrics = np.zeros(3, dtype=np.float64)
+    # - index 2: running M2 for sample variance.
+    # - indices 3/4: wins/losses; 5/6: gross net realized profits/losses.
+    # - indices 7/8: current/maximum losing streak; 9: sum of trade returns.
+    trade_metrics = np.zeros(10, dtype=np.float64)
 
     ProcessTrades(
         prices,
@@ -439,8 +490,8 @@ def AnalyzeHistoricalTrades(SD, GD, GI, MIN_MC, MAX_MC, active_coins):
             WORKER_PRICES_TRADES, WORKER_COINS_TRADES, SD, GD, GI, MIN_MC, MAX_MC, active_coins
         )
 
-        tradable_initialized = initialized & active_coins
-        active_coin_count = int(np.sum(tradable_initialized))
+        tradable_initialized = active_coins
+        active_coin_count = int(np.sum(active_coins))
         open_position_count = int(np.sum((phase == 2) & tradable_initialized))
 
         if active_coin_count > 0:
@@ -617,6 +668,7 @@ def LoadWindowTrades(WINDOW_ID, return_timestamps=False, module="DownloadModule"
         if not parquet_files:
             raise FileNotFoundError(f"No files in: {day_folder}")
 
+        observed_symbols = set()
         for file in parquet_files:
             coin_name = file.name.split("_")[0]
             if coin_name not in SYMBOLS_ID:
@@ -648,9 +700,17 @@ def LoadWindowTrades(WINDOW_ID, return_timestamps=False, module="DownloadModule"
             if len(database) == 0:
                 continue
 
+            observed_symbols.add(coin_name)
             database["coin_id"] = SYMBOLS_ID[coin_name]
             coins_trades.append(database[["timestamp", "price", "coin_id"]])
 
+        # Every tracked symbol contributes to the market crash counter,
+        # including those whose capital allocation is inactive.
+        missing = set(SYMBOLS_ID) - observed_symbols
+        if missing:
+            raise RuntimeError(
+                f"Missing valid market data on {current_date}: {', '.join(sorted(missing))}"
+            )
         current_date += timedelta(days=1)
 
     if not coins_trades:

@@ -14,6 +14,7 @@ from AnalysisModule.HistoricalAnalysis import (
     AnalyzeTrades as SearchAnalyzeTrades,
     GenerateMarketCrashValues,
     CalculateMarkedPortfolio,
+    SummarizeTradeMetrics,
     GenerateParameterValues,
     InitializeTradeState,
     BuildActiveCoinMask,
@@ -35,7 +36,7 @@ def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS, active_coins):
     SD, GD, GI, MIN_MC, MAX_MC = PARAMETERS
 
     # Run the core search engine simulation to get the baseline results
-    search_final_money, search_change_count, search_phase, search_initialized, _, _ = (
+    search_final_money, search_change_count, search_phase, search_initialized, search_max_dd, search_sharpe = (
         SearchAnalyzeTrades(
             prices, coins, float(SD), float(GD), float(GI), int(MIN_MC), int(MAX_MC), active_coins
         )
@@ -59,6 +60,13 @@ def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS, active_coins):
         and np.array_equal(state["change_count"], search_change_count)
         and np.array_equal(state["phase"], search_phase)
         and np.array_equal(state["initialized"], search_initialized)
+        and np.isclose(state["portfolio_metrics"][2] * 100.0, search_max_dd,
+                       rtol=1e-10, atol=1e-10)
+        and np.isclose(state["portfolio_metrics"][0],
+                       np.sum(validation_final_money[active_coins]),
+                       rtol=1e-10, atol=1e-7)
+        and np.isclose(_TradeSharpe(state), search_sharpe,
+                       rtol=1e-10, atol=1e-10)
     )
 
     # Raise an error if the validation logic deviates from the search engine
@@ -67,8 +75,8 @@ def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS, active_coins):
             "Validation does not reproduce the HistoricalAnalysis search engine."
         )
 
-    # Calculate and return the average percentage profit across initialized coins
-    tradable_init = search_initialized & active_coins
+    # Include all active allocations, including uninitialized cash.
+    tradable_init = active_coins
     search_profit = (
         float(
             np.mean(
@@ -83,12 +91,18 @@ def VerifyAgainstSearchEngine(state, prices, coins, PARAMETERS, active_coins):
     return search_profit
 
 
+def _TradeSharpe(state):
+    n, mean_ret, m2 = state["trade_metrics"][:3]
+    variance = m2 / (n - 1) if n > 1 else 0.0
+    return float(mean_ret / np.sqrt(variance)) if variance > 0 else 0.0
+
+
 def BuildSnapshot(
     state, Date, SD, GD, GI, MIN_MC, MAX_MC, crashing_counter, active_coins
 ):
     final_money = CalculateMarkedPortfolio(state)
     initialized = state["initialized"]
-    tradable_init = initialized & active_coins
+    tradable_init = active_coins
     phase = state["phase"]
 
     active_coin_count = int(np.sum(tradable_init))
@@ -109,11 +123,11 @@ def BuildSnapshot(
 
     max_drawdown = float(state["portfolio_metrics"][2] * 100.0)
 
-    # Calculate the Sharpe ratio based on trade metrics
-    n = state["trade_metrics"][0]
-    mean_ret = state["trade_metrics"][1]
-    variance = state["trade_metrics"][2] / (n - 1) if n > 1 else 0.0
-    sharpe = float(mean_ret / np.sqrt(variance)) if variance > 0 else 0.0
+    # The legacy field remains trade-level (not calendar-time Sharpe).
+    sharpe = _TradeSharpe(state)
+    if not np.isclose(total_portfolio, state["portfolio_metrics"][0],
+                      rtol=1e-10, atol=1e-7):
+        raise RuntimeError("Tracked equity differs from marked portfolio.")
 
     # Package the aggregated metrics into a summary dictionary
     summary = {
@@ -131,6 +145,8 @@ def BuildSnapshot(
         "Open_Position_Rate": open_position_rate,
         "Total_Trade_Count": total_trade_count,
         "Market_Crash_Count": int(crashing_counter),
+        "Metrics_Version": 8,
+        **SummarizeTradeMetrics(state["trade_metrics"]),
     }
 
     # Generate row data for each active coin for this specific date
@@ -145,7 +161,7 @@ def BuildSnapshot(
                 "ID": int(coin_id),
                 "Final_Portfolio": float(final_money[coin_id]),
                 "Open_Position": bool(phase[coin_id] == 2),
-                "Last_Price": float(state["last_price"][coin_id]),
+                "Last_Price": float(state["last_price"][coin_id]) if initialized[coin_id] else np.nan,
                 "Trade_Count": int(state["change_count"][coin_id]),
             }
         )
@@ -224,21 +240,11 @@ def AnalyzePreparedWindow(
         else None
     )
 
-    final_summary = daily_summaries[-1]
-
-    # Calculate the maximum drawdown across the entire trading window
     if not daily_summaries:
-        maximum_drawdown = 0.0
-    portfolios = np.asarray(
-        [row["Total_Portfolio"] for row in daily_summaries], dtype=np.float64
-    )
-    running_high = np.maximum.accumulate(portfolios)
-    valid = running_high > 0.0
-    drawdowns = np.zeros_like(portfolios)
-    drawdowns[valid] = (portfolios[valid] / running_high[valid] - 1.0) * 100.0
-    maximum_drawdown = float(np.min(drawdowns))
-
-    final_summary["Max_Drawdown_Percent"] = maximum_drawdown
+        raise RuntimeError("No validation data available.")
+    final_summary = daily_summaries[-1]
+    # BuildSnapshot already contains the cumulative high-frequency drawdown.
+    # Do not replace it with a drawdown sampled only at daily closes.
 
     # Setup the output directory structure based on parameter configuration
     output_folder = (

@@ -23,7 +23,7 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
         END_DATE, "%Y-%m-%d"
     )
 
-    days_count = max(1, (END_DATE - START_DATE).days)
+    days_count = max(1, (END_DATE - START_DATE).days + 1)
     min_trades = days_count * config["min_trades_per_day"]
     max_trades = (
         days_count * config["max_trades_per_day"]
@@ -38,8 +38,7 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
 
     summary_files = list(base_dir.rglob("Summary.parquet"))
     if not summary_files:
-        print(f"No Summary.parquet files found in {base_dir}")
-        return
+        raise RuntimeError(f"No Summary.parquet files found in {base_dir}")
 
     records = []
     for i, filepath in enumerate(summary_files):
@@ -49,6 +48,9 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
                 continue
 
             final_row = df.iloc[-1]
+            if final_row.get("Metrics_Version") != 8:
+                print(f"Skipping pre-v8 metrics: {filepath}")
+                continue
 
             profit = float(final_row["Total_Profit_Percent"])
             max_dd = abs(float(final_row["Max_Drawdown_Percent"]))
@@ -81,6 +83,17 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
                     "Trades": trades,
                     "Score": 0,
                     "Folder": filepath.parent.name,
+                    "Winning_Trades": int(final_row["Winning_Trades"]),
+                    "Losing_Trades": int(final_row["Losing_Trades"]),
+                    "Breakeven_Trades": int(final_row["Breakeven_Trades"]),
+                    "Win_Rate_Percent": float(final_row["Win_Rate_Percent"]),
+                    "Expectancy_Percent": float(final_row["Expectancy_Percent"]),
+                    "Gross_Profit": float(final_row["Gross_Profit"]),
+                    "Gross_Loss": float(final_row["Gross_Loss"]),
+                    "Average_Winner": float(final_row["Average_Winner"]),
+                    "Average_Loser": float(final_row["Average_Loser"]),
+                    "Profit_Factor": float(final_row["Profit_Factor"]),
+                    "Max_Losing_Streak": int(final_row["Max_Losing_Streak"]),
                 }
             )
         except Exception as e:
@@ -88,8 +101,7 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
             continue
 
     if not records:
-        print("No valid summary data extracted.")
-        return
+        raise RuntimeError("No valid v8 summary data extracted.")
 
     leaderboard = pd.DataFrame(records)
 
@@ -237,6 +249,10 @@ def AnalyzeValidationResults(base_dir, regime, top_n_show=10):
         "Sharpe",
         "Trades",
         "Score",
+        "Win_Rate_Percent",
+        "Expectancy_Percent",
+        "Profit_Factor",
+        "Max_Losing_Streak",
     ]
     print(
         filtered[display_cols]

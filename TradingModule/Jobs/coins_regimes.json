@@ -149,7 +149,7 @@
             },
             "BNBUSDC": {
                 "id": 2,
-                "active": true
+                "active": false
             },
             "XRPUSDC": {
                 "id": 3,
@@ -173,7 +173,7 @@
             },
             "ADAUSDC": {
                 "id": 8,
-                "active": false
+                "active": true
             },
             "DOTUSDC": {
                 "id": 9,
@@ -421,11 +421,11 @@
             },
             "BNBUSDC": {
                 "id": 2,
-                "active": true
+                "active": false
             },
             "XRPUSDC": {
                 "id": 3,
-                "active": false
+                "active": true
             },
             "LTCUSDC": {
                 "id": 4,
