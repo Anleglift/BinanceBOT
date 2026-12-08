@@ -503,23 +503,6 @@ This policy prevents fees charged for other symbols from unexpectedly consuming 
 
 The account reconciliation code intentionally distinguishes exchange holdings from bot-owned holdings. It compares balances for open positions within a lot-step tolerance, but excess balances outside phase 2 are not automatically treated as mismatches. That supports reserves/dust, but also leaves a detection gap for accidentally untracked assets.
 
-### Reconciliation case study: fee reserve and exchange state
-
-During live debugging on December 6, the bot's recorded BNB balance exceeded the exchange balance by 0.00084280 BNB. Inspection of the actual fill commission records explained the entire difference:
-
-| Source of BNB consumption | Commission (BNB) |
-| --- | ---: |
-| BTCUSDC execution | 0.00042726 |
-| XRPUSDC execution | 0.00041554 |
-| Total | 0.00084280 |
-| Unexplained difference | 0.00000000 |
-
-The issue was not a lost order: the BNB balance was being used both as a strategy position and as an account-wide fee source. The remaining asset was reclassified as a reserve; trade history was retained and no fictitious sell was created. Disabling BNB in all regime masks avoids repeating that ownership conflict.
-
-A second incident involved a cached exchange UI displaying XRP after the bot had closed the position. The order response reported `FILLED`, the journal recorded `APPLIED`, and a later account synchronization reported zero XRP. The historical entry and exit prices were 0.782400 and 0.766731 USDC, respectively, implying a realized return of approximately -2.00% before third-asset commissions. This is one actual trade, not an estimate of strategy performance. Position sizes, account balances and order identifiers are intentionally omitted.
-
-The useful lesson is that the order journal, fill response and fresh account API can be cross-checked before modifying financial state. UI snapshots alone are insufficient evidence of an accounting error.
-
 ## Database
 
 The supplied `TradingModule/Database/schema.sql` creates the following PostgreSQL tables and additive migrations. It does not require TimescaleDB-specific SQL in this version. Back up existing data before schema changes.
@@ -592,163 +575,6 @@ erDiagram
 ```
 
 The diagram shows selected fields, not every column. `executed_trades.client_order_id` is unique and logically corresponds to the journal ID; the schema does not declare a foreign key between them.
-
-### Useful read-only SQL
-
-<details>
-<summary><b>Inspect open positions and reconciliation flags</b></summary>
-
-```sql
-SELECT c.symbol, c.active, s.phase, s.shares AS bot_shares,
-       s.account_shares AS exchange_shares,
-       s.account_shares - s.shares AS difference,
-       s.invested_money, s.current_price,
-       s.pending_action, s.reconciliation_required, s.account_synced_at
-FROM coin_state s
-JOIN coins c ON c.id = s.coin_id
-WHERE s.phase = 2 OR s.pending_action <> 0
-   OR s.reconciliation_required OR s.account_shares <> 0
-ORDER BY s.reconciliation_required DESC, c.id;
-```
-
-</details>
-
-<details>
-<summary><b>Inspect unresolved orders</b></summary>
-
-```sql
-SELECT client_order_id, symbol, side, status, exchange_status,
-       created_at, updated_at, last_error
-FROM order_journal
-WHERE status IN ('PENDING', 'RECONCILE')
-ORDER BY created_at;
-```
-
-</details>
-
-<details>
-<summary><b>Inspect cumulative realized P&L in Grafana</b></summary>
-
-This version sums the actual released-cost-basis P&L stored by the execution engine, rather than assuming every SELL has an immediately preceding BUY. Older rows with `NULL` P&L are excluded and may require a separately verified historical backfill. BNB fees are not deducted here.
-
-```sql
-WITH profits AS (
-    SELECT time, realized_pnl_before_third_asset_fees AS delta
-    FROM executed_trades
-    WHERE side = 'SELL'
-      AND realized_pnl_before_third_asset_fees IS NOT NULL
-      AND time <= $__timeTo()
-), events AS (
-    SELECT time, delta
-    FROM profits
-    WHERE $__timeFilter(time)
-    UNION ALL
-    SELECT $__timeFrom()::timestamptz, COALESCE(SUM(delta), 0)
-    FROM profits
-    WHERE time < $__timeFrom()
-    UNION ALL
-    SELECT $__timeTo()::timestamptz, 0::numeric
-)
-SELECT time,
-       SUM(SUM(delta)) OVER (ORDER BY time)::double precision
-           AS "Realized P&L before third-asset fees"
-FROM events
-GROUP BY time
-ORDER BY time;
-```
-
-</details>
-
-## Grafana observability
-
-The project includes two dashboard exports: `Binance_Stats_Auto_Zoom.json` and `Binance_Stats_Last_N_Days.json`. They provide views for the selected time range and a configurable recent-day window. Import the JSON into a compatible Grafana instance, map the PostgreSQL data source and configure a read-only database role for dashboards.
-
-| Monitoring area | Example panels |
-| --- | --- |
-| Portfolio | Portfolio Overview, Open Positions & Capital Exposure, Portfolio by Coin |
-| Execution | Execution Health, Executed Orders & Commissions, Unresolved Orders |
-| Safety | Account Balance Reconciliation, Database Integrity & Freshness, Account Sync Age |
-| Regime | Current Market Regime Status, raw / smoothed regime, ADX and EMA evolution |
-| Strategy | Current Configuration, Generated Strategy Parameters, Market Crash Consensus |
-| Performance | Realized P&L, cumulative profit across coins, historical strategy evolution |
-| Operations | Recent Bot Events, coin progress and market prices |
-
-## Operational measurements
-
-### Market-data health after the December 8 patch
-
-The following data come from 30 consecutive health samples recorded between 14:40:21 and 14:54:51 UTC on December 8, 2026. Samples are spaced 30 seconds apart. A price is considered fresh when its last valid one-second VWAP observation is no more than 30 seconds old and is not in the future. This is an observed post-fix sample, not a synthetic benchmark.
-
-| Metric | Observed value | Interpretation |
-| --- | ---: | --- |
-| Observation span | 14m 30s | 30 snapshots, not continuous measurement |
-| Active asset freshness | **97.08%** (233/240) | Active coin observations with fresh prices |
-| Whole-universe freshness | 77.36% (673/870) | All observed coin snapshots |
-| All active prices fresh | 23/30 samples (76.67%) | Remaining 7 samples had 7/8 fresh |
-| Minimum active freshness | 7/8 | No sample below 87.5% |
-| Whole-universe freshness range | 17–29 of 29 | Average 22.43 fresh assets per sample |
-| Maximum sampled queue size | 0 | All four queues at all 30 snapshots |
-| Observed error messages | 0 | Within the supplied excerpt only |
-| Open positions | 0 in all samples | Held-position valuation and exits not exercised |
-| Server time offset | 31 ms | One reported sync during this window |
-
-![Observed active and total price freshness](assets/observed-price-freshness.png)
-
-[Download the underlying health observations (CSV)](assets/health-snapshots-2026-12-08.csv).
-
-The upper series represents the eight active assets and the lower series represents the full 29-asset universe. The two series can overlap when both groups are fully fresh. Aggregate, update, execution and database queues were all empty at every recorded snapshot. That rules out a persistent visible backlog at the sampling times but does not prove that no intra-sample delay, dropped trade or brief outage occurred.
-
-The inactive observer group had 440 fresh observations out of 630, or 69.84%. The difference between active and inactive pairs is consistent with differences in trading activity, but per-symbol trade timestamps and message-latency diagnostics are needed to distinguish illiquidity from transport or processing delay. Stale observers can still affect the market crash count even when they cannot open positions.
-
-<details>
-<summary>Raw freshness observations (UTC)</summary>
-
-| Timestamp | All fresh / 29 | Active fresh / 8 | Open positions | Queue sizes (aggregate / update / execution / database) |
-| --- | ---: | ---: | ---: | --- |
-| 14:40:21 | 29 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:40:51 | 25 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:41:21 | 26 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:41:51 | 21 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:42:21 | 20 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:42:51 | 22 | 7 | 0 | 0 / 0 / 0 / 0 |
-| 14:43:21 | 21 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:43:51 | 19 | 7 | 0 | 0 / 0 / 0 / 0 |
-| 14:44:21 | 19 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:44:51 | 22 | 7 | 0 | 0 / 0 / 0 / 0 |
-| 14:45:21 | 27 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:45:51 | 22 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:46:21 | 25 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:46:51 | 26 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:47:21 | 26 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:47:51 | 27 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:48:21 | 20 | 7 | 0 | 0 / 0 / 0 / 0 |
-| 14:48:51 | 24 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:49:21 | 23 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:49:51 | 22 | 7 | 0 | 0 / 0 / 0 / 0 |
-| 14:50:21 | 21 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:50:51 | 20 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:51:21 | 23 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:51:51 | 22 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:52:21 | 18 | 7 | 0 | 0 / 0 / 0 / 0 |
-| 14:52:51 | 22 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:53:21 | 22 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:53:51 | 20 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:54:21 | 22 | 8 | 0 | 0 / 0 / 0 / 0 |
-| 14:54:51 | 17 | 7 | 0 | 0 / 0 / 0 / 0 |
-
-</details>
-
-### What this sample establishes
-
-The aggregation failure seen before the patch (`KeyError: 's'`) is absent from this excerpt. Active prices remained mostly fresh while the overall universe varied. The process also completed a scheduled server-time and strategy refresh at 14:50 UTC. The data support a limited claim of short-term operational recovery, not a claim about sustained uptime, exchange shutdown recovery, fill reliability, or profitability.
-
-The original incident involved repeated `AggregateStream` exceptions at roughly ten-second intervals, including a recurring sequence after 13:33 UTC. An unexpected WebSocket payload was the suspected cause; the exact original payload was not logged. Event-type filtering and shutdown-event handling were added, along with queue and freshness monitoring. A separate valuation fallback remains an outstanding proposal.
-
-### Monitoring the next stage
-
-The important operational distinction is whether a stale coin is an inactive observer, an active entry candidate or a held position. `positions=0/0` means no positions exist; it should not be reported as 100% held-position freshness. Grafana's `updated_at` and account synchronization timestamps are also not the last-trade timestamp. Persisting per-symbol price ages would make the Grafana monitoring more informative than a current-state timestamp alone.
-
-For a longer test, collect raw trade arrival age, queue residence time, per-symbol last-trade age, reconnect events and order outcomes. Assess the maximum as well as the average delay, particularly during an open position. No independent return series or multi-day uptime dataset was supplied for this document.
 
 ## Quick start
 
@@ -947,26 +773,6 @@ The fallback strategy in the reviewed live code is `SD=0.95`, `GD=5.00`, `GI=9.8
 | `Unresolved orders: > 0` | Startup integrity check found unresolved intents | Query original client order IDs; do not resubmit blindly |
 | Growing queue lengths | Consumer slower than producer or loop failure | Disable execution; diagnose lag and missed data |
 
-### December 8 WebSocket robustness update
-
-The receive loop now distinguishes `aggTrade` events from non-trade events, handles a shutdown event by breaking the inner loop and reconnecting, and validates expected fields (`s`, `p`, `q`, `f`, `l`, `T`) and known symbols. The aggregation layer also checks input before indexing the symbol. This addresses the repeated missing-key errors observed in operation; the actual original offending payload was not captured.
-
-The health monitor prints queue sizes and the count of prices no older than 30 seconds. Distinguish all monitored assets, currently active assets and open positions:
-
-```python
-now = time.time() + self.time_offset / 1000.0
-ages = now - self.last_price_second
-fresh = (ages >= 0) & (ages <= 30)
-opened = self.phase == 2
-print(
-    f'[PRICE HEALTH] all={fresh.sum()}/{self.size}, '
-    f'active={(fresh & self.active).sum()}/{self.active.sum()}, '
-    f'positions={(fresh & opened).sum()}/{opened.sum()}'
-)
-```
-
-Queue lengths of zero are encouraging snapshots, not proof of zero event loss or bounded latency. After a disconnect, review missed market moves before resuming execution; reconnecting does not reconstruct missing trade history automatically.
-
 ### Reconciliation runbook
 
 1. Disable trading and stop concurrent bot instances. Back up relevant database rows.
@@ -974,58 +780,6 @@ Queue lengths of zero are encouraging snapshots, not proof of zero event loss or
 3. Query the original exchange order by client order ID and verify terminal status, quantity, commissions and cost basis.
 4. Use opt-in recovery only for eligible durable pending orders. For a local-only discrepancy, document the correction and verify ownership; do not zero a strategy position or clear flags simply to unblock startup.
 5. Restart with orders disabled, confirm fresh balances and zero unresolved orders, and review state and logs before any live restart.
-
-### Suggested operational checks
-
-Use one live execution instance per database/account unless explicit multi-instance coordination has been implemented. Monitor account synchronization age, unresolved journal entries, queue growth, active/held price freshness and the fee reserve balance. Never put API secrets or private account screenshots in a public issue or README.
-
-## Testing and validation checklist
-
-This checklist describes recommended tests, not a claim that the complete suite already exists or passes.
-
-| Area | Test case | Expected behavior |
-| --- | --- | --- |
-| Data | Weighted trades, no-trade second, timestamp units | Correct VWAP, no fabricated fresh observations |
-| Search | Overlapping grid boxes, fixed run identity | No duplicate grid cells; known run outputs |
-| Simulator | Hand-calculated drop/rebound/exit | Correct phase changes and modeled next-observation fills |
-| Validation | Compare replay with search engine | Identical state/metrics within numerical tolerances |
-| Market stream | Non-trade/malformed messages, shutdown event | No symbol-key crash; reconnect for shutdown |
-| Execution | Stale signal, unavailable quantity, insufficient funds | No invalid market submission |
-| Journal | Network timeout after submission / database failure | Preserve unresolved intent; do not duplicate orders |
-| Recovery | Verified terminal order; duplicate apply | Safe recovery; trade applied once |
-| Fees | Base, quote and BNB commission, multi-fill order | Correct shares/cost; record third-asset fees |
-| Reconciliation | Position imbalance, dust, external reserves | Detect material discrepancies; preserve legitimate reserves |
-| Capital allocation | Missing held-position price | Block new allocation until valid valuation |
-| Monitoring | Queue backlog and price ages | Observable degradation, actionable logs |
-
-## Limitations & roadmap
-
-### Implemented / reported operational updates
-
-- Daily aggregate-trade download and one-second VWAP research dataset.
-- Multi-phase 5D parameter search, region density and chronological candidate replay.
-- Regime detection, active-coin masks and periodic live configuration refresh.
-- Persistent account/position state and durable order journal with opt-in recovery.
-- Grafana dashboard exports for financial, strategy and operational monitoring.
-- BNB excluded from active trading in all regimes (updated policy).
-- WebSocket event filtering, shutdown handling and queue/price-health logging (December 8 operational update).
-
-### Outstanding work
-
-| Priority | Improvement | Why it matters |
-| --- | --- | --- |
-| High | Independent best-bid portfolio valuation fallback | Prevent a quiet held pair from blocking allocation, without fabricating fresh strategy prices |
-| High | Historical valuation of third-asset commissions | Measure net P&L including BNB fees; keep fee reserve accounting distinct |
-| High | Explicit unassigned-holdings reconciliation policy | Detect lost positions without treating legitimate reserves and dust as errors |
-| High | Independent holdout / walk-forward testing and promotion gates | Reduce selection bias, especially in the rolling same-window refresh |
-| High | Freshness-aware cross-asset crash consensus | Avoid making decisions using stale observer flags |
-| Medium | Stream gap/backlog detection, bounded queues and replay policy | Improve resilience during outages and reconnects |
-| Medium | USDC historical calibration and liquidity-aware simulation | Reduce research/live basis and execution differences |
-| Medium | Reproducible dependency lock, run manifests with data/policy hashes | Make experiments and deployments auditable |
-| Medium | Automated tests and isolated testnet deployment | Verify failure scenarios without real capital |
-| Medium | Persist per-symbol price timestamps and historical telemetry | Improve operational diagnosis and Grafana visibility |
-
-Additional limitations: the bot uses market orders and has no guarantee of fill price; exits are software-generated, not guaranteed exchange-native stop orders. A prolonged outage can miss exit signals. The current capital model, fees, timing, same-second event ordering and allocation rules differ between research and live trading; a simulator parity test verifies replay consistency, not live profitability. A regime switch can change thresholds while existing positions are held. No audited returns, uptime target, production security assessment or benchmark is claimed.
 
 ## References
 
@@ -1035,7 +789,3 @@ Additional limitations: the bot uses market orders and has no guarantee of fill 
 - [PostgreSQL documentation](https://www.postgresql.org/docs/)
 - [Grafana documentation](https://grafana.com/docs/grafana/latest/)
 - [Apache Parquet](https://parquet.apache.org/)
-
-## Documentation scope
-
-This README describes the supplied **December 4, 2026 research pipeline v8 source snapshot**, database schema and Grafana exports, plus the later December 6–8 configuration and runtime changes reported during debugging. The current deployed repository was not directly available for inspection. In particular, the updated BNB policy and WebSocket/health monitoring changes are based on the later reported changes and logs, while the independent valuation fallback and BNB fee conversion remain proposed improvements unless subsequently implemented. The exact repository root, dashboard paths, pinned requirements, deployment service and license were not supplied; confirm these before publishing. No repository URL, CI badge, measured strategy return or license has been invented.
